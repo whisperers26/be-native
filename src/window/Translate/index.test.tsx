@@ -1,5 +1,5 @@
 import { NextUIProvider } from '@nextui-org/react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeTauri } from '../../test/fake-tauri';
@@ -272,6 +272,49 @@ describe('Translate window', () => {
         await screen.findByText('二');
 
         expect(httpMock.calls.map((call) => call.options?.query)).toMatchObject([{ q: 'first' }, { q: expected }]);
+        expect(fakeTauri.unhandled).toEqual([]);
+    });
+
+    it('ignores the initial text if a selection arrived while it was being fetched', async () => {
+        fakeTauri.command('test_mode', () => true);
+        let finish!: (text: string) => void;
+        fakeTauri.command('get_text', () => new Promise<string>((resolve) => (finish = resolve)));
+        httpMock.queue({ data: [[['二', 'second']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        fakeTauri.emit('new_text', 'second');
+        await screen.findByText('二');
+        await act(async () => finish('first'));
+
+        expect(screen.getByDisplayValue('second')).toBeInTheDocument();
+        expect(httpMock.calls).toHaveLength(1);
+        expect(fakeTauri.unhandled).toEqual([]);
+    });
+
+    it('uses changed incremental settings on the next selection without replaying the first', async () => {
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => 'first');
+        httpMock.queue({ data: [[['一', 'first']], null, 'en'] }, { data: [[['二', 'first second']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+
+        await screen.findByText('一');
+        await act(async () => fakeTauri.emit('incremental_translate_changed', true));
+        await act(async () => fakeTauri.emit('new_text', 'second'));
+
+        expect(httpMock.calls.map((call) => call.options?.query)).toMatchObject([{ q: 'first' }, { q: 'first second' }]);
         expect(fakeTauri.unhandled).toEqual([]);
     });
 

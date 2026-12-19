@@ -26,7 +26,6 @@ import { sourceBusyAtom, windowShowingAtom } from '../../progress';
 import { info } from 'tauri-plugin-log-api';
 import { debug } from 'tauri-plugin-log-api';
 import type { MutableRefObject } from 'react';
-import type { UnlistenFn } from '@tauri-apps/api/event';
 import type { PluginInfo, PluginList, RecognizeService, ServiceConfigMap, TtsService } from '../../../../types/service';
 
 export const sourceTextAtom = atom('');
@@ -34,7 +33,6 @@ export const detectLanguageAtom = atom('');
 // The height the box around the text is kept to, in a window that fits itself to its content: null shows all the text.
 export const sourceHeightAtom = atom<number | null>(null);
 
-let unlisten: Promise<UnlistenFn> | null = null;
 let timer = null;
 
 interface SourceAreaProps {
@@ -263,19 +261,36 @@ export default function SourceArea(props: SourceAreaProps) {
         }
     };
 
+    // Keep one listener through settings changes. A setting must not replay the startup text.
+    const onText = useRef(handleNewText);
+    onText.current = handleNewText;
+    const ready =
+        mergeWrappedLines !== null &&
+        incrementalTranslate !== null &&
+        recognizeLanguage !== null &&
+        recognizeServiceList !== null &&
+        hideWindow !== null;
     useEffect(() => {
-        if (hideWindow !== null) {
-            if (unlisten) {
-                unlisten.then((f) => {
-                    f();
-                });
-            }
-            unlisten = listen<string>('new_text', (event) => {
-                focusWindow();
-                handleNewText(event.payload);
-            });
-        }
-    }, [hideWindow]);
+        if (!ready) return;
+        let active = true;
+        let receivedEvent = false;
+        const unlisten = listen<string>('new_text', (event) => {
+            if (!active) return;
+            receivedEvent = true;
+            focusWindow();
+            void onText.current(event.payload);
+        });
+        // Subscribe before reading so an event during startup can supersede the pending read.
+        void unlisten.then(async () => {
+            if (!active || receivedEvent) return;
+            const text = await invoke<string>('get_text');
+            if (active && !receivedEvent) void onText.current(text);
+        });
+        return () => {
+            active = false;
+            void unlisten.then((stop) => stop());
+        };
+    }, [ready]);
 
     useEffect(() => {
         if (ttsServiceList && getServiceSouceType(ttsServiceList[0]) === ServiceSourceType.PLUGIN) {
@@ -286,20 +301,6 @@ export default function SourceArea(props: SourceAreaProps) {
             });
         }
     }, [ttsServiceList]);
-
-    useEffect(() => {
-        if (
-            mergeWrappedLines !== null &&
-            incrementalTranslate !== null &&
-            recognizeLanguage !== null &&
-            recognizeServiceList !== null &&
-            hideWindow !== null
-        ) {
-            invoke<string>('get_text').then((v) => {
-                handleNewText(v);
-            });
-        }
-    }, [mergeWrappedLines, incrementalTranslate, recognizeLanguage, recognizeServiceList, hideWindow]);
 
     useEffect(() => {
         const fit = () => {
