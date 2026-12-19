@@ -178,8 +178,12 @@ fn executable(spec: &Spec) -> Result<PathBuf, String> {
 }
 
 // A tool about to be started, with no console window of its own
-fn tool_command(program: &Path, args: Vec<String>) -> Command {
+fn tool_command(provider: &str, program: &Path, args: Vec<String>) -> Command {
     let mut command = Command::new(program);
+    if provider == CODEX {
+        // Use the CLI's saved login. A key inherited from the parent process could override it.
+        command.env_remove("CODEX_API_KEY").env_remove("OPENAI_API_KEY");
+    }
     command
         .args(args)
         // Away from any project, so the tool finds no project files to read
@@ -210,7 +214,7 @@ impl Session {
             CODEX => codex_args(spec),
             other => return Err(format!("Unknown provider: {other}")),
         };
-        let mut command = tool_command(&program, args);
+        let mut command = tool_command(&spec.provider, &program, args);
         command
             .envs(envs(spec))
             .stdin(Stdio::piped())
@@ -693,7 +697,7 @@ pub fn agent_cli_models(provider: String, command: String) -> Result<Vec<Model>,
     let program = executable(&spec)?;
     match spec.provider.as_str() {
         CLAUDE_CODE => ask_models(
-            tool_command(&program, claude_args(&spec)),
+            tool_command(CLAUDE_CODE, &program, claude_args(&spec)),
             CLAUDE_INITIALIZE,
             |stdout| {
                 stdout
@@ -703,7 +707,7 @@ pub fn agent_cli_models(provider: String, command: String) -> Result<Vec<Model>,
             },
         ),
         CODEX => ask_models(
-            tool_command(&program, vec!["debug".to_string(), "models".to_string()]),
+            tool_command(CODEX, &program, vec!["debug".to_string(), "models".to_string()]),
             "",
             |mut stdout| {
                 let mut output = String::new();
@@ -803,6 +807,14 @@ mod tests {
         assert_eq!(envs(&off), [("MAX_THINKING_TOKENS", "0")]);
         assert!(envs(&spec(CLAUDE_CODE, "haiku", "low")).is_empty());
         assert!(envs(&spec(CODEX, "", "off")).is_empty());
+    }
+
+    #[test]
+    fn codex_subscription_commands_exclude_inherited_api_keys() {
+        let command = tool_command(CODEX, Path::new("codex"), codex_args(&spec(CODEX, "", "low")));
+        for key in ["CODEX_API_KEY", "OPENAI_API_KEY"] {
+            assert!(command.get_envs().any(|(k, v)| k == key && v.is_none()));
+        }
     }
 
     #[test]
