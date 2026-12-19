@@ -32,7 +32,7 @@ export default function SelectModal(props: SelectModalProps) {
                         <ModalHeader>{t('config.service.add_service')}</ModalHeader>
                         <ModalBody>
                             {Object.keys(builtinServices).map((x) => {
-                                const service = (builtinServices as WritingServices)[x];
+                                const { name, icon } = (builtinServices as WritingServices)[x].info;
                                 return (
                                     <div key={x}>
                                         <Button
@@ -43,13 +43,13 @@ export default function SelectModal(props: SelectModalProps) {
                                             }}
                                             startContent={
                                                 <img
-                                                    src={service.info.icon}
+                                                    src={icon}
                                                     className='h-[24px] w-[24px] my-auto'
                                                 />
                                             }
                                         >
                                             <div className='w-full'>
-                                                {t(`services.writing.${service.info.name}.title`)}
+                                                {t([`services.${name}.add_title`, `services.writing.${name}.title`])}
                                             </div>
                                         </Button>
                                     </div>

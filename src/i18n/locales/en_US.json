@@ -218,6 +218,10 @@
             "repo": "GitHub repository"
         },
         "services": {
+            "codex": {
+                "add_title": "Codex (ChatGPT subscription)",
+                "description": "To use your ChatGPT subscription, install the Codex CLI, run codex login in a terminal and choose “Sign in with ChatGPT”. No API key is needed. Saving sends a short test request."
+            },
             "help": "Configuration Guide",
             "no_need": "No configuration required",
             "instance_name": "Configuration Name",

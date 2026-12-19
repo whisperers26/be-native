@@ -95,7 +95,7 @@ fn claude_args(spec: &Spec) -> Vec<String> {
 
 // The prompt is read from stdin ("-")
 fn codex_args(spec: &Spec) -> Vec<String> {
-    let mut args: Vec<String> = ["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only"]
+    let mut args: Vec<String> = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only"]
         .iter()
         .map(|arg| arg.to_string())
         .collect();
@@ -146,19 +146,44 @@ fn find_executable(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+// The Windows desktop app keeps a CLI under a version-specific subdirectory. Use the
+// newest available copy only if there is no explicit path or regular CLI installation.
+#[cfg(target_os = "windows")]
+fn desktop_codex(local: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(local.join("OpenAI/Codex/bin"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join("codex.exe"))
+        .filter(|path| path.is_file())
+        .max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())
+}
+
 fn executable(spec: &Spec) -> Result<PathBuf, String> {
     if !spec.command.is_empty() {
         return Ok(PathBuf::from(&spec.command));
     }
     let name = if spec.provider == CODEX { "codex" } else { "claude" };
-    find_executable(name).ok_or(format!(
+    let program = find_executable(name);
+    #[cfg(target_os = "windows")]
+    let program = program.or_else(|| {
+        if spec.provider == CODEX {
+            desktop_codex(&dirs::data_local_dir()?)
+        } else {
+            None
+        }
+    });
+    program.ok_or(format!(
         "{name} was not found. Install it, or set its path in the service settings."
     ))
 }
 
 // A tool about to be started, with no console window of its own
-fn tool_command(program: &Path, args: Vec<String>) -> Command {
+fn tool_command(provider: &str, program: &Path, args: Vec<String>) -> Command {
     let mut command = Command::new(program);
+    if provider == CODEX {
+        // Use the CLI's saved login. A key inherited from the parent process could override it.
+        command.env_remove("CODEX_API_KEY").env_remove("OPENAI_API_KEY");
+    }
     command
         .args(args)
         // Away from any project, so the tool finds no project files to read
@@ -189,7 +214,7 @@ impl Session {
             CODEX => codex_args(spec),
             other => return Err(format!("Unknown provider: {other}")),
         };
-        let mut command = tool_command(&program, args);
+        let mut command = tool_command(&spec.provider, &program, args);
         command
             .envs(envs(spec))
             .stdin(Stdio::piped())
@@ -672,7 +697,7 @@ pub fn agent_cli_models(provider: String, command: String) -> Result<Vec<Model>,
     let program = executable(&spec)?;
     match spec.provider.as_str() {
         CLAUDE_CODE => ask_models(
-            tool_command(&program, claude_args(&spec)),
+            tool_command(CLAUDE_CODE, &program, claude_args(&spec)),
             CLAUDE_INITIALIZE,
             |stdout| {
                 stdout
@@ -682,7 +707,7 @@ pub fn agent_cli_models(provider: String, command: String) -> Result<Vec<Model>,
             },
         ),
         CODEX => ask_models(
-            tool_command(&program, vec!["debug".to_string(), "models".to_string()]),
+            tool_command(CODEX, &program, vec!["debug".to_string(), "models".to_string()]),
             "",
             |mut stdout| {
                 let mut output = String::new();
@@ -785,12 +810,21 @@ mod tests {
     }
 
     #[test]
+    fn codex_subscription_commands_exclude_inherited_api_keys() {
+        let command = tool_command(CODEX, Path::new("codex"), codex_args(&spec(CODEX, "", "low")));
+        for key in ["CODEX_API_KEY", "OPENAI_API_KEY"] {
+            assert!(command.get_envs().any(|(k, v)| k == key && v.is_none()));
+        }
+    }
+
+    #[test]
     fn codex_args_read_the_prompt_from_stdin() {
         assert_eq!(
             codex_args(&spec(CODEX, "gpt-5", "low")),
             [
                 "exec",
                 "--json",
+                "--ephemeral",
                 "--skip-git-repo-check",
                 "--sandbox",
                 "read-only",
@@ -803,8 +837,25 @@ mod tests {
         );
         assert_eq!(
             codex_args(&spec(CODEX, "", "default")),
-            ["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "-"]
+            ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-"]
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn finds_the_codex_desktop_cli_outside_path() {
+        let local = std::env::temp_dir().join(format!("be-native-codex-{}", std::process::id()));
+        std::fs::create_dir(&local).unwrap();
+        let bin = local.join("OpenAI/Codex/bin");
+        let program = bin.join("d8dfab353c0001dc/codex.exe");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(bin.join("unrelated.exe"), []).unwrap();
+        let missing = desktop_codex(&local);
+        std::fs::write(&program, []).unwrap();
+        let found = desktop_codex(&local);
+        std::fs::remove_dir_all(&local).unwrap();
+        assert_eq!(missing, None);
+        assert_eq!(found, Some(program));
     }
 
     #[test]

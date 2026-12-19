@@ -8,6 +8,10 @@
             "plugin": "플러그인"
         },
         "services": {
+            "codex": {
+                "add_title": "Codex (ChatGPT 구독)",
+                "description": "ChatGPT 구독을 사용하려면 Codex CLI를 설치하고 터미널에서 codex login을 실행한 다음 ‘Sign in with ChatGPT’(ChatGPT로 로그인)를 선택하세요. API 키는 필요하지 않습니다. 저장하면 짧은 테스트 요청을 보냅니다."
+            },
             "translate": {
                 "lingva": {
                     "title": "Lingva"

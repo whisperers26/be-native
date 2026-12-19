@@ -134,7 +134,7 @@ export default function AgentCliConfig(props: AgentCliConfigProps) {
             >
                 <Toaster />
                 <p className='text-[12px] text-default-700'>
-                    {t(`services.${kind}.agent_cli.description`, {
+                    {t([`services.${provider}.description`, `services.${kind}.agent_cli.description`], {
                         tool: t(`services.${kind}.${provider}.title`),
                     })}
                 </p>

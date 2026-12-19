@@ -6,6 +6,7 @@ import { DEFAULT_SYSTEM_PROMPT } from '../../utils/agent_cli';
 import { Config as ClaudeCodeConfig } from '../../services/translate/claude_code';
 import { Config as CodexConfig } from '../../services/translate/codex';
 import { Config as WritingClaudeCodeConfig } from '../../services/writing/claude_code';
+import { Config as WritingCodexConfig } from '../../services/writing/codex';
 import { DEFAULT_WRITING_PROMPT } from '../../utils/writing_prompt';
 import '../../i18n';
 
@@ -33,6 +34,7 @@ describe('AgentCliConfig', () => {
         renderForm(ClaudeCodeConfig, 'claude_code@abc');
 
         expect(await screen.findByLabelText('Configuration Name')).toHaveValue('Claude Code');
+        expect(screen.queryByText(/codex login/)).not.toBeInTheDocument();
         expect(screen.getByLabelText('Executable')).toHaveValue('');
         expect(screen.getByRole('combobox', { name: 'Model' })).toHaveValue('Haiku 4.5');
         expect(screen.getByRole('button', { name: 'Off' })).toBeInTheDocument();
@@ -46,6 +48,25 @@ describe('AgentCliConfig', () => {
         expect(await screen.findByLabelText('Configuration Name')).toHaveValue('Codex');
         expect(screen.getByLabelText('Model')).toHaveValue('');
         expect(screen.getByRole('button', { name: 'Low' })).toBeInTheDocument();
+    });
+
+    it.each([
+        ['translation', CodexConfig],
+        ['writing', WritingCodexConfig],
+    ] as const)('explains ChatGPT sign-in for Codex %s without renaming the instance', async (_, Form) => {
+        fakeTauri.store.set('codex@work', {
+            instanceName: 'Work',
+            command: '',
+            model: '',
+            effort: 'low',
+            systemPrompt: 'Keep it short.',
+        });
+        renderForm(Form, 'codex@work');
+
+        expect(await screen.findByLabelText('Configuration Name')).toHaveValue('Work');
+        expect(screen.getByText(/codex login.*Sign in with ChatGPT/)).toBeInTheDocument();
+        expect(runs()).toEqual([]);
+        expect(fakeTauri.unhandled).toEqual([]);
     });
 
     it('translates once with the settings, then saves them and adds the instance', async () => {
