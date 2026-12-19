@@ -27,6 +27,8 @@ describe('Service settings page', () => {
         for (const service of ['DeepL', 'Bing', 'Lingva', 'Yandex', 'Google', 'ECDict(Online)']) {
             expect(await screen.findByText(service)).toBeInTheDocument();
         }
+        fireEvent.click(screen.getByRole('button', { name: 'Add Builtin Service' }));
+        expect(await screen.findByRole('button', { name: 'Codex (ChatGPT subscription)' })).toBeInTheDocument();
         expect(fakeTauri.unhandled).toEqual([]);
     });
 
@@ -43,7 +45,7 @@ describe('Service settings page', () => {
 
         expect(await screen.findByText('LLM7 (free)')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Add Builtin Service' }));
-        for (const service of ['OpenAI', 'Claude Code', 'Codex']) {
+        for (const service of ['OpenAI', 'Claude Code', 'Codex (ChatGPT subscription)']) {
             expect(await screen.findByText(service)).toBeInTheDocument();
         }
         expect(fakeTauri.store.get('writing_service_list')).toEqual(['llm7']);

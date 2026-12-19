@@ -218,6 +218,9 @@
             "repo": "GitHub 仓库"
         },
         "services": {
+            "codex": {
+                "add_title": "Codex（ChatGPT 订阅）"
+            },
             "help": "配置指南",
             "no_need": "无需配置",
             "instance_name": "配置名称",

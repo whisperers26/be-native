@@ -8,6 +8,9 @@
             "plugin": "플러그인"
         },
         "services": {
+            "codex": {
+                "add_title": "Codex (ChatGPT 구독)"
+            },
             "translate": {
                 "lingva": {
                     "title": "Lingva"

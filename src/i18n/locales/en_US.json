@@ -218,6 +218,9 @@
             "repo": "GitHub repository"
         },
         "services": {
+            "codex": {
+                "add_title": "Codex (ChatGPT subscription)"
+            },
             "help": "Configuration Guide",
             "no_need": "No configuration required",
             "instance_name": "Configuration Name",
