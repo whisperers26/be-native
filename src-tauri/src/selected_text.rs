@@ -109,20 +109,32 @@ mod windows_impl {
         unsafe { GetClipboardSequenceNumber() }
     }
 
+    // EmptyClipboard can advance the sequence before the application has provided text.
+    // Wait for a readable, consistent version, including when copying the same words twice.
     fn read_copy(
         before: u32,
         mut current: impl FnMut() -> u32,
         mut read: impl FnMut() -> Result<String, arboard::Error>,
-        mut wait: impl FnMut(Duration) -> bool,
-    ) -> Result<(u32, Result<String, arboard::Error>), &'static str> {
-        while current() == before {
-            if !wait(POLL) {
-                return Err("nothing was copied");
+        mut wait: impl FnMut() -> bool,
+    ) -> Result<(u32, Option<String>), &'static str> {
+        loop {
+            let version = current();
+            let changed = version != 0 && version != before;
+            if changed {
+                if let Ok(text) = read() {
+                    if !text.is_empty() && version == current() {
+                        return Ok((version, Some(text)));
+                    }
+                }
+            }
+            if !wait() {
+                return if changed {
+                    Ok((version, None))
+                } else {
+                    Err("nothing was copied")
+                };
             }
         }
-        // The app may still be writing its other formats
-        wait(Duration::from_millis(30));
-        Ok((current(), read()))
     }
 
     // Almost every app: press Ctrl+C and read the clipboard, then give it back what it held
@@ -137,24 +149,98 @@ mod windows_impl {
         press_copy()?;
 
         let start = Instant::now();
-        let (_, new_text) = read_copy(before, sequence, || clipboard.get_text(), |delay| {
-            if start.elapsed() > COPY_TIMEOUT {
-                return false;
-            }
-            std::thread::sleep(delay);
-            true
-        })?;
+        let (copied, new_text) = read_copy(
+            before,
+            sequence,
+            || clipboard.get_text(),
+            || {
+                if start.elapsed() > COPY_TIMEOUT {
+                    return false;
+                }
+                std::thread::sleep(POLL);
+                true
+            },
+        )?;
 
-        if let Some(old_text) = old_text {
-            clipboard.set_text(old_text)?;
+        // On Windows these builders open the clipboard. Check the sequence while holding it
+        // so a later copy is never overwritten. Restoration failure needn't lose the selection.
+        let restored = if let Some(old_text) = old_text {
+            let writer = clipboard.set();
+            (sequence() == copied).then(|| writer.text(old_text))
         } else if let Some(old_image) = old_image {
-            clipboard.set_image(old_image)?;
+            let writer = clipboard.set();
+            (sequence() == copied).then(|| writer.image(old_image))
         } else {
-            clipboard.clear()?;
+            let writer = clipboard.clear_with();
+            (sequence() == copied).then(|| writer.default())
+        };
+        if let Some(Err(e)) = restored {
+            warn!("Selection: could not restore clipboard: {}", e);
         }
         Ok(new_text
-            .map_err(|_| "what was copied is not text")?
+            .ok_or("what was copied is not text")?
             .trim()
             .to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::Cell;
+
+        #[test]
+        fn waits_for_text_after_the_clipboard_is_emptied_or_busy() {
+            let mut reads = [
+                Err(arboard::Error::ClipboardOccupied),
+                Err(arboard::Error::ContentNotAvailable),
+                Ok(String::new()),
+                Ok("current".into()),
+            ]
+            .into_iter();
+            let mut polls = 0;
+            let (_, text) = read_copy(
+                11,
+                || 12,
+                || reads.next().unwrap(),
+                || {
+                    polls += 1;
+                    polls < 5
+                },
+            )
+            .unwrap();
+            assert_eq!(text.unwrap(), "current");
+        }
+
+        #[test]
+        fn unchanged_clipboard_is_never_a_selection() {
+            let result = read_copy(5, || 5, || Ok("previous".into()), || false);
+            assert!(result.is_err());
+        }
+
+        #[test]
+        fn a_new_copy_can_have_the_same_text_as_before() {
+            let (_, text) = read_copy(8, || 9, || Ok("same".into()), || false).unwrap();
+            assert_eq!(text.unwrap(), "same");
+        }
+
+        #[test]
+        fn retries_if_the_clipboard_changes_during_the_read() {
+            let version = Cell::new(4);
+            let (copied, text) = read_copy(
+                3,
+                || version.get(),
+                || {
+                    if version.replace(5) == 4 {
+                        Ok("incomplete".into())
+                    } else {
+                        Ok("complete".into())
+                    }
+                },
+                || true,
+            )
+            .unwrap();
+            assert_eq!(copied, 5);
+            assert_eq!(text.unwrap(), "complete");
+        }
     }
 }
