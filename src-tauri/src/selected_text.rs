@@ -105,6 +105,26 @@ mod windows_impl {
         pressed
     }
 
+    fn sequence() -> u32 {
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
+    fn read_copy(
+        before: u32,
+        mut current: impl FnMut() -> u32,
+        mut read: impl FnMut() -> Result<String, arboard::Error>,
+        mut wait: impl FnMut(Duration) -> bool,
+    ) -> Result<(u32, Result<String, arboard::Error>), &'static str> {
+        while current() == before {
+            if !wait(POLL) {
+                return Err("nothing was copied");
+            }
+        }
+        // The app may still be writing its other formats
+        wait(Duration::from_millis(30));
+        Ok((current(), read()))
+    }
+
     // Almost every app: press Ctrl+C and read the clipboard, then give it back what it held
     fn by_clipboard() -> Result<String, Box<dyn Error>> {
         let mut clipboard = arboard::Clipboard::new()?;
@@ -113,19 +133,17 @@ mod windows_impl {
             Some(_) => None,
             None => clipboard.get_image().ok(),
         };
-        let before = unsafe { GetClipboardSequenceNumber() };
+        let before = sequence();
         press_copy()?;
 
         let start = Instant::now();
-        while unsafe { GetClipboardSequenceNumber() } == before {
+        let (_, new_text) = read_copy(before, sequence, || clipboard.get_text(), |delay| {
             if start.elapsed() > COPY_TIMEOUT {
-                return Err("nothing was copied".into());
+                return false;
             }
-            std::thread::sleep(POLL);
-        }
-        // The app may still be writing its other formats
-        std::thread::sleep(Duration::from_millis(30));
-        let new_text = clipboard.get_text();
+            std::thread::sleep(delay);
+            true
+        })?;
 
         if let Some(old_text) = old_text {
             clipboard.set_text(old_text)?;
