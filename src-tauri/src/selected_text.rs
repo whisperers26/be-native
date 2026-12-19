@@ -20,7 +20,6 @@ mod windows_impl {
     use log::{info, warn};
     use std::error::Error;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -185,8 +184,7 @@ mod windows_impl {
 
     // Almost every app: press Ctrl+C and read the clipboard, then give it back what it held
     fn by_clipboard(window: isize, current: impl Fn() -> bool) -> Result<String, Box<dyn Error>> {
-        static COPY: Mutex<()> = Mutex::new(());
-        let _guard = COPY.lock().unwrap();
+        let _guard = crate::clipboard::CLIPBOARD_USE.lock().unwrap();
         let mut clipboard = arboard::Clipboard::new()?;
         let old_text = match clipboard.get_text() {
             Ok(text) => Some(text),
