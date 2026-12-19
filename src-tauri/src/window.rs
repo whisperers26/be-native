@@ -617,23 +617,29 @@ pub fn translate_replace(window: Window, text: String) -> Result<(), String> {
     put_in_place(&window, &TRANSLATE_SOURCE, text)
 }
 
+fn store_selection(state: &StringWrapper, text: &str) -> bool {
+    if !text.trim().is_empty() {
+        state.0.lock().unwrap().replace_range(.., text);
+        true
+    } else {
+        false
+    }
+}
+
 pub fn selection_translate() {
     use crate::selected_text::get_text;
     let source = foreground_window();
-    // Get Selected Text
     let text = get_text();
-    if !text.trim().is_empty() {
-        let app_handle = APP.get().unwrap();
-        // Write into State
-        let state: tauri::State<StringWrapper> = app_handle.state();
-        state.0.lock().unwrap().replace_range(.., &text);
+    let state = APP.get().unwrap().state::<StringWrapper>();
+    let selected = store_selection(&state, &text);
+    if selected {
         TRANSLATE_SOURCE.selected_in(source);
     } else {
         TRANSLATE_SOURCE.not_selected();
     }
 
     // With nothing selected there is nothing to wait for
-    let window = translate_window(None, !text.trim().is_empty());
+    let window = translate_window(None, selected);
     window.emit("new_text", text).unwrap();
 }
 
