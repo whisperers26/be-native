@@ -95,7 +95,7 @@ fn claude_args(spec: &Spec) -> Vec<String> {
 
 // The prompt is read from stdin ("-")
 fn codex_args(spec: &Spec) -> Vec<String> {
-    let mut args: Vec<String> = ["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only"]
+    let mut args: Vec<String> = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only"]
         .iter()
         .map(|arg| arg.to_string())
         .collect();
@@ -824,6 +824,7 @@ mod tests {
             [
                 "exec",
                 "--json",
+                "--ephemeral",
                 "--skip-git-repo-check",
                 "--sandbox",
                 "read-only",
@@ -836,7 +837,7 @@ mod tests {
         );
         assert_eq!(
             codex_args(&spec(CODEX, "", "default")),
-            ["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "-"]
+            ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-"]
         );
     }
 
