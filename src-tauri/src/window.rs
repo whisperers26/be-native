@@ -3,7 +3,7 @@ use std::fs;
 use crate::config::get;
 use crate::config::set;
 use crate::placement::{beside, between, inset, inside, Rect};
-use crate::replace::{foreground_window, put_in_place, Source};
+use crate::replace::{put_in_place, Source};
 use crate::StringWrapper;
 use crate::APP;
 use dirs::cache_dir;
@@ -617,23 +617,44 @@ pub fn translate_replace(window: Window, text: String) -> Result<(), String> {
     put_in_place(&window, &TRANSLATE_SOURCE, text)
 }
 
-pub fn selection_translate() {
-    use crate::selected_text::get_text;
-    let source = foreground_window();
-    // Get Selected Text
-    let text = get_text();
-    if !text.trim().is_empty() {
-        let app_handle = APP.get().unwrap();
-        // Write into State
-        let state: tauri::State<StringWrapper> = app_handle.state();
-        state.0.lock().unwrap().replace_range(.., &text);
-        TRANSLATE_SOURCE.selected_in(source);
-    } else {
-        TRANSLATE_SOURCE.not_selected();
+fn store_selection(state: &StringWrapper, text: &str) -> bool {
+    // A new WebView reads this after the initial new_text event has already gone by.
+    let mut pending = state.0.lock().unwrap();
+    pending.clear();
+    if text.trim().is_empty() {
+        return false;
     }
+    pending.push_str(text);
+    true
+}
 
-    // With nothing selected there is nothing to wait for
-    let window = translate_window(None, !text.trim().is_empty());
+#[test]
+fn failed_selection_never_leaves_the_previous_request_for_a_new_window() {
+    let state = StringWrapper(std::sync::Mutex::new(String::new()));
+    for empty in ["", " \n\t"] {
+        assert!(store_selection(&state, "first selection"));
+        assert!(!store_selection(&state, empty));
+        assert!(state.0.lock().unwrap().is_empty());
+        assert!(store_selection(&state, "next selection"));
+        assert_eq!(*state.0.lock().unwrap(), "next selection");
+    }
+}
+
+pub fn selection_translate() {
+    crate::selected_text::read(translate_selection);
+}
+
+fn translate_selection(source: Option<isize>, text: String) {
+    let state = APP.get().unwrap().state::<StringWrapper>();
+    if !store_selection(&state, &text) {
+        crate::replace::notify(
+            "Could not read the selection",
+            "Select text in the active window, then press and release the shortcut.",
+        );
+        return;
+    }
+    TRANSLATE_SOURCE.selected_in(source);
+    let window = translate_window(None, true);
     window.emit("new_text", text).unwrap();
 }
 

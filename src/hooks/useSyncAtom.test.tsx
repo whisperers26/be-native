@@ -4,6 +4,19 @@ import { describe, expect, it } from 'vitest';
 import { useSyncAtom } from './useSyncAtom';
 
 describe('useSyncAtom', () => {
+    it('syncs edits made before the next render, including successive appends', () => {
+        const textAtom = atom('previous');
+        const { result } = renderHook(() => ({ local: useSyncAtom(textAtom), shared: useAtom(textAtom) }));
+
+        act(() => {
+            const [, edit, sync] = result.current.local;
+            edit('current');
+            edit((text) => text + ' selection');
+            sync();
+        });
+        expect(result.current.shared[0]).toBe('current selection');
+    });
+
     it('edits a local copy and pushes it to the atom only on sync', () => {
         const textAtom = atom('start');
         const { result } = renderHook(() => ({ local: useSyncAtom(textAtom), shared: useAtom(textAtom) }));

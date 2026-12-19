@@ -26,7 +26,6 @@ import { sourceBusyAtom, windowShowingAtom } from '../../progress';
 import { info } from 'tauri-plugin-log-api';
 import { debug } from 'tauri-plugin-log-api';
 import type { MutableRefObject } from 'react';
-import type { UnlistenFn } from '@tauri-apps/api/event';
 import type { PluginInfo, PluginList, RecognizeService, ServiceConfigMap, TtsService } from '../../../../types/service';
 
 export const sourceTextAtom = atom('');
@@ -34,7 +33,6 @@ export const detectLanguageAtom = atom('');
 // The height the box around the text is kept to, in a window that fits itself to its content: null shows all the text.
 export const sourceHeightAtom = atom<number | null>(null);
 
-let unlisten: Promise<UnlistenFn> | null = null;
 let timer = null;
 
 interface SourceAreaProps {
@@ -72,11 +70,19 @@ export default function SourceArea(props: SourceAreaProps) {
     // The textarea is always rendered, so the ref is set before any effect or handler runs.
     const textAreaRef = useRef<HTMLTextAreaElement>() as MutableRefObject<HTMLTextAreaElement>;
     const speak = useVoice();
+    const latestRequest = useRef(0);
 
     // handleNewText and handleSpeak run after the settings have been read, so they take values from useConfig (null
     // until then) with `!`. handleSpeak takes ttsPluginInfo the same way, but it never arrives for an uninstalled
     // plugin (known-issues.md).
     const handleNewText = async (text: string) => {
+        const request = ++latestRequest.current;
+        const current = () => request === latestRequest.current;
+        const submit = (value: string) => {
+            void detectAndSync(value, request).finally(() => {
+                if (current()) setSourceBusy(null);
+            });
+        };
         text = text.trim();
         // Busy until the text is ready for the cards, or it is clear that none is coming.
         setSourceBusy(text === '[IMAGE_TRANSLATE]' ? 'image' : 'text');
@@ -100,12 +106,14 @@ export default function SourceArea(props: SourceAreaProps) {
         } else if (text === '[IMAGE_TRANSLATE]') {
             setWindowType('[IMAGE_TRANSLATE]');
             const base64 = await invoke<string>('get_base64');
+            if (!current()) return;
             const serviceInstanceKey = recognizeServiceList![0];
             if (getServiceSouceType(serviceInstanceKey) === ServiceSourceType.PLUGIN) {
                 if (recognizeLanguage! in pluginList['recognize'][getServiceName(serviceInstanceKey)].language) {
                     const pluginConfig = serviceInstanceConfigMap[serviceInstanceKey];
 
                     let [func, utils] = await invoke_plugin('recognize', getServiceName(serviceInstanceKey));
+                    if (!current()) return;
                     func(
                         base64,
                         pluginList['recognize'][getServiceName(serviceInstanceKey)].language[recognizeLanguage!],
@@ -115,6 +123,7 @@ export default function SourceArea(props: SourceAreaProps) {
                         }
                     ).then(
                         (v: any) => {
+                            if (!current()) return;
                             let newText = v.trim();
                             if (mergeWrappedLines) {
                                 newText = mergeLines(v);
@@ -128,13 +137,10 @@ export default function SourceArea(props: SourceAreaProps) {
                             } else {
                                 setSourceText(newText);
                             }
-                            detect_language(newText)
-                                .then(() => {
-                                    syncSourceText();
-                                })
-                                .finally(() => setSourceBusy(null));
+                            submit(newText);
                         },
                         (e: any) => {
+                            if (!current()) return;
                             setSourceText(e.toString());
                             setSourceBusy(null);
                         }
@@ -162,6 +168,7 @@ export default function SourceArea(props: SourceAreaProps) {
                         )
                         .then(
                             (v) => {
+                                if (!current()) return;
                                 let newText = v!.trim();
                                 if (mergeWrappedLines) {
                                     newText = mergeLines(v!);
@@ -175,13 +182,10 @@ export default function SourceArea(props: SourceAreaProps) {
                                 } else {
                                     setSourceText(newText);
                                 }
-                                detect_language(newText)
-                                    .then(() => {
-                                        syncSourceText();
-                                    })
-                                    .finally(() => setSourceBusy(null));
+                                submit(newText);
                             },
                             (e) => {
+                                if (!current()) return;
                                 setSourceText(e.toString());
                                 setSourceBusy(null);
                             }
@@ -206,20 +210,14 @@ export default function SourceArea(props: SourceAreaProps) {
             } else {
                 setSourceText(newText);
             }
-            detect_language(newText)
-                .then(() => {
-                    syncSourceText();
-                })
-                .finally(() => setSourceBusy(null));
+            submit(newText);
         }
     };
 
     const keyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
         if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
-            detect_language(sourceText).then(() => {
-                syncSourceText();
-            });
+            void detectAndSync(sourceText);
         }
         if (event.key === 'Escape') {
             appWindow.close();
@@ -230,7 +228,9 @@ export default function SourceArea(props: SourceAreaProps) {
         const instanceKey = ttsServiceList![0];
         let detected = detectLanguage;
         if (detected === '') {
+            const request = latestRequest.current;
             const detection = await detect(sourceText);
+            if (request !== latestRequest.current) return;
             detected = detection.language;
             setDetectFailed(detection.failed);
             setDetectLanguage(detected);
@@ -263,19 +263,37 @@ export default function SourceArea(props: SourceAreaProps) {
         }
     };
 
+    // Keep one listener through settings changes. A setting must not replay the startup text.
+    const onText = useRef(handleNewText);
+    onText.current = handleNewText;
+    const ready =
+        mergeWrappedLines !== null &&
+        incrementalTranslate !== null &&
+        recognizeLanguage !== null &&
+        recognizeServiceList !== null &&
+        hideWindow !== null;
     useEffect(() => {
-        if (hideWindow !== null) {
-            if (unlisten) {
-                unlisten.then((f) => {
-                    f();
-                });
-            }
-            unlisten = listen<string>('new_text', (event) => {
-                focusWindow();
-                handleNewText(event.payload);
-            });
-        }
-    }, [hideWindow]);
+        if (!ready) return;
+        let active = true;
+        let receivedEvent = false;
+        const unlisten = listen<string>('new_text', (event) => {
+            if (!active) return;
+            receivedEvent = true;
+            focusWindow();
+            void onText.current(event.payload);
+        });
+        // Subscribe before reading so an event during startup can supersede the pending read.
+        void unlisten.then(async () => {
+            if (!active || receivedEvent) return;
+            const text = await invoke<string>('get_text');
+            if (active && !receivedEvent) void onText.current(text);
+        });
+        return () => {
+            active = false;
+            latestRequest.current++;
+            void unlisten.then((stop) => stop());
+        };
+    }, [ready]);
 
     useEffect(() => {
         if (ttsServiceList && getServiceSouceType(ttsServiceList[0]) === ServiceSourceType.PLUGIN) {
@@ -286,20 +304,6 @@ export default function SourceArea(props: SourceAreaProps) {
             });
         }
     }, [ttsServiceList]);
-
-    useEffect(() => {
-        if (
-            mergeWrappedLines !== null &&
-            incrementalTranslate !== null &&
-            recognizeLanguage !== null &&
-            recognizeServiceList !== null &&
-            hideWindow !== null
-        ) {
-            invoke<string>('get_text').then((v) => {
-                handleNewText(v);
-            });
-        }
-    }, [mergeWrappedLines, incrementalTranslate, recognizeLanguage, recognizeServiceList, hideWindow]);
 
     useEffect(() => {
         const fit = () => {
@@ -320,14 +324,17 @@ export default function SourceArea(props: SourceAreaProps) {
         return () => observer.disconnect();
     }, [sourceText]);
 
-    const detect_language = async (text: string) => {
+    const detectAndSync = async (text: string, request = latestRequest.current) => {
         const detection = await detect(text);
+        if (request !== latestRequest.current) return;
         setDetectFailed(detection.failed);
         setDetectLanguage(detection.language);
+        syncSourceText();
     };
 
     let sourceTextChangeTimer: ReturnType<typeof setTimeout> | null = null;
     const changeSourceText = async (text: string) => {
+        const request = latestRequest.current;
         setDetectLanguage('');
         await setSourceText(text);
         if (dynamicTranslate) {
@@ -335,9 +342,7 @@ export default function SourceArea(props: SourceAreaProps) {
                 clearTimeout(sourceTextChangeTimer);
             }
             sourceTextChangeTimer = setTimeout(() => {
-                detect_language(text).then(() => {
-                    syncSourceText();
-                });
+                if (request === latestRequest.current) void detectAndSync(text, request);
             }, 1000);
         }
     }
@@ -503,9 +508,7 @@ export default function SourceArea(props: SourceAreaProps) {
                                     onPress={() => {
                                         const newText = mergeLines(sourceText);
                                         setSourceText(newText);
-                                        detect_language(newText).then(() => {
-                                            syncSourceText();
-                                        });
+                                        void detectAndSync(newText);
                                     }}
                                 >
                                     <MdSmartButton className='text-[16px]' />
@@ -553,9 +556,7 @@ export default function SourceArea(props: SourceAreaProps) {
                             className='text-[14px] font-bold'
                             startContent={<HiTranslate className='text-[16px]' />}
                             onPress={() => {
-                                detect_language(sourceText).then(() => {
-                                    syncSourceText();
-                                });
+                                void detectAndSync(sourceText);
                             }}
                         />
                     </Tooltip>

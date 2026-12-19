@@ -1,10 +1,11 @@
 import { NextUIProvider } from '@nextui-org/react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeTauri } from '../../test/fake-tauri';
 import { httpMock } from '../../test/http';
 import { hover, motionStyles } from '../../test/overlay';
+import { initEnv } from '../../utils/env';
 import '../../i18n';
 
 vi.hoisted(() => {
@@ -251,12 +252,127 @@ describe('Translate window', () => {
         expect(screen.queryByText(/Detection failed/)).not.toBeInTheDocument();
     });
 
+    it.each([
+        { incremental: false, expected: 'second' },
+        { incremental: true, expected: 'first second' },
+    ])('sends the current selection on fast detection (incremental $incremental)', async ({ incremental, expected }) => {
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => 'first');
+        fakeTauri.store.set('incremental_translate', incremental);
+        httpMock.queue({ data: [[['一', 'first']], null, 'en'] }, { data: [[['二', expected]], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+
+        await screen.findByText('一');
+        fakeTauri.emit('new_text', 'second');
+        await screen.findByText('二');
+
+        expect(httpMock.calls.map((call) => call.options?.query)).toMatchObject([{ q: 'first' }, { q: expected }]);
+        expect(fakeTauri.unhandled).toEqual([]);
+    });
+
+    it('ignores the initial text if a selection arrived while it was being fetched', async () => {
+        fakeTauri.command('test_mode', () => true);
+        let finish!: (text: string) => void;
+        fakeTauri.command('get_text', () => new Promise<string>((resolve) => (finish = resolve)));
+        httpMock.queue({ data: [[['二', 'second']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        fakeTauri.emit('new_text', 'second');
+        await screen.findByText('二');
+        await act(async () => finish('first'));
+
+        expect(screen.getByDisplayValue('second')).toBeInTheDocument();
+        expect(httpMock.calls).toHaveLength(1);
+        expect(fakeTauri.unhandled).toEqual([]);
+    });
+
+    it('uses changed incremental settings on the next selection without replaying the first', async () => {
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => 'first');
+        httpMock.queue({ data: [[['一', 'first']], null, 'en'] }, { data: [[['二', 'first second']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+
+        await screen.findByText('一');
+        await act(async () => fakeTauri.emit('incremental_translate_changed', true));
+        await act(async () => fakeTauri.emit('new_text', 'second'));
+
+        expect(httpMock.calls.map((call) => call.options?.query)).toMatchObject([{ q: 'first' }, { q: 'first second' }]);
+        expect(fakeTauri.unhandled).toEqual([]);
+    });
+
+    it('waits for the current selection’s language when detections overlap', async () => {
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => 'first');
+        const finish: Record<string, (language: string) => void> = {};
+        fakeTauri.command('lang_detect', ({ text }) => new Promise<string>((resolve) => (finish[text] = resolve)));
+        httpMock.queue({ data: [[['二', 'second']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+
+        await vi.waitFor(() => expect(finish.first).toBeDefined());
+        fakeTauri.emit('new_text', 'second');
+        await vi.waitFor(() => expect(finish.second).toBeDefined());
+        await act(async () => finish.first('zh_cn'));
+        expect(httpMock.calls).toHaveLength(0);
+        await act(async () => finish.second('en'));
+        expect(httpMock.calls[0].options?.query).toMatchObject({ q: 'second', tl: 'zh-CN' });
+        expect(fakeTauri.unhandled).toEqual([]);
+    });
+
+    it('ignores OCR from an earlier screenshot after a selection arrives', async () => {
+        await initEnv();
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => '[IMAGE_TRANSLATE]');
+        fakeTauri.store.set('recognize_service_list', ['system']);
+        fakeTauri.store.set('recognize_language', 'en');
+        let finish!: (text: string) => void;
+        fakeTauri.command('system_ocr', () => new Promise<string>((resolve) => (finish = resolve)));
+        httpMock.queue({ data: [[['二', 'second']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        fakeTauri.emit('new_text', 'second');
+        await screen.findByText('二');
+        await act(async () => finish('first'));
+        expect(screen.getByDisplayValue('second')).toBeInTheDocument();
+        expect(httpMock.calls).toHaveLength(1);
+        expect(fakeTauri.unhandled).toEqual([]);
+    });
+
     it('puts a translation in place of the selection when its replace button is pressed', async () => {
         fakeTauri.command('get_text', () => 'hello world');
         fakeTauri.command('test_mode', () => true);
         fakeTauri.store.set('translate_detect_engine', 'local');
-        // Detected a moment later, as over IPC: the source box has its text by then.
-        fakeTauri.command('lang_detect', () => new Promise((done) => setTimeout(() => done('en'), 50)));
         httpMock.queue({ data: [[['你好世界', 'hello world']], null, 'en'] });
 
         render(
@@ -283,7 +399,6 @@ describe('Translate window', () => {
         fakeTauri.command('get_text', () => 'hello world');
         fakeTauri.command('test_mode', () => true);
         fakeTauri.store.set('translate_detect_engine', 'local');
-        fakeTauri.command('lang_detect', () => new Promise((done) => setTimeout(() => done('en'), 50)));
         httpMock.queue({ data: [[['你好世界', 'hello world']], null, 'en'] });
         render(
             <Provider>

@@ -2,7 +2,7 @@
 // user picks there is pasted over the selection.
 
 use crate::placement::{beside, inside, Rect};
-use crate::replace::{foreground_window, notify, put_in_place, Source};
+use crate::replace::{notify, put_in_place, Source};
 use crate::window::{build_window, placement_point, set_rect, translate_area, PLACEMENT_GAP};
 use crate::APP;
 use log::{info, warn};
@@ -66,8 +66,10 @@ fn open(text: String) {
 
 // Improve the text selected in the app that has the focus
 pub fn selection_writing() {
-    let source = foreground_window();
-    let text = crate::selected_text::get_text();
+    crate::selected_text::read(improve_selection);
+}
+
+fn improve_selection(source: Option<isize>, text: String) {
     if text.trim().is_empty() {
         info!("Writing improvement: nothing is selected");
         notify(

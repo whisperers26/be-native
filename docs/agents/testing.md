@@ -10,7 +10,9 @@
 
 CI runs `pnpm test` on every PR.
 
-Rust has unit tests only for `agent_cli` (the arguments it starts the tools with, and how it reads their output) and `placement` (where a window goes beside an anchor). Run them from `src-tauri/` with `cargo test agent_cli` and `cargo test placement`; CI does not. `cargo test lists_its_models -- --ignored --nocapture` also asks the real Claude Code and Codex for their models, which sends no prompt and uses nothing. `cargo test real_claude_session -- --ignored --nocapture` runs two tests against the real Claude Code with the signed-in account, each a one-line translation that spends its usage; `cargo test agent_cli -- --ignored` runs all four.
+Run `cargo test` from `src-tauri/` for Rust tests. CI skips them. They cover CLI arguments and output, window placement, the selection handoff, clipboard monitoring and, on Windows, capture timing and focus changes. The capture tests simulate key and clipboard state without touching the desktop.
+
+`cargo test lists_its_models -- --ignored --nocapture` also asks the real Claude Code and Codex for their models, which sends no prompt and uses nothing. `cargo test real_claude_session -- --ignored --nocapture` runs two tests against the real Claude Code with the signed-in account, each a one-line translation that spends its usage. `cargo test agent_cli -- --ignored` runs all four.
 
 ## Layout
 

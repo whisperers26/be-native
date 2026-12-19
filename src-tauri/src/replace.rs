@@ -12,11 +12,6 @@ use tauri::{Manager, Window};
 // Whether a result is being pasted, which takes the clipboard for a moment
 static REPLACING: AtomicBool = AtomicBool::new(false);
 
-// The clipboard monitor asks, so that it does not take the pasted text for something copied
-pub fn replacing() -> bool {
-    REPLACING.load(Ordering::SeqCst)
-}
-
 // Where a window's text came from. Translation and writing each keep their own, so that one does
 // not paste into the app the other's selection was in.
 pub struct Source {
@@ -180,6 +175,7 @@ pub fn put_in_place(window: &Window, source: &Source, text: String) -> Result<()
 }
 
 fn replace(window: &Window, source: &Source, text: String) -> Result<(), String> {
+    let _guard = crate::clipboard::CLIPBOARD_USE.lock().unwrap();
     let _ = window.hide();
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     if !source.from_selection.load(Ordering::SeqCst) || !focus_source(source) {
