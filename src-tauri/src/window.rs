@@ -3,7 +3,7 @@ use std::fs;
 use crate::config::get;
 use crate::config::set;
 use crate::placement::{beside, between, inset, inside, Rect};
-use crate::replace::{foreground_window, put_in_place, Source};
+use crate::replace::{put_in_place, Source};
 use crate::StringWrapper;
 use crate::APP;
 use dirs::cache_dir;
@@ -641,9 +641,10 @@ fn failed_selection_never_leaves_the_previous_request_for_a_new_window() {
 }
 
 pub fn selection_translate() {
-    use crate::selected_text::get_text;
-    let source = foreground_window();
-    let text = get_text();
+    crate::selected_text::read(translate_selection);
+}
+
+fn translate_selection(source: Option<isize>, text: String) {
     let state = APP.get().unwrap().state::<StringWrapper>();
     if !store_selection(&state, &text) {
         crate::replace::notify(

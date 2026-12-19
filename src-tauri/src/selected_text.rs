@@ -7,25 +7,30 @@
 // nothing and a Ctrl+V pastes nowhere, until the user clicks into the page again. Here the copy
 // waits until the keys are let go, and waits longer for the app to put the text on the clipboard.
 
-#[cfg(not(target_os = "windows"))]
-pub fn get_text() -> String {
-    selection::get_text()
+pub fn read(then: fn(Option<isize>, String)) {
+    let source = crate::replace::foreground_window();
+    #[cfg(not(target_os = "windows"))]
+    then(source, selection::get_text());
+    #[cfg(target_os = "windows")]
+    windows_impl::read(source, then);
 }
-
-#[cfg(target_os = "windows")]
-pub use windows_impl::get_text;
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
     use log::{info, warn};
     use std::error::Error;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    use windows::Win32::System::Com::{CoCreateInstance, CoInitialize, CLSCTX_ALL};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
     use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+        CUIAutomation8, IUIAutomation2, IUIAutomationTextPattern, UIA_TextPatternId,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
     // How long the user may take to let go of the shortcut
     const RELEASE_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -33,19 +38,58 @@ mod windows_impl {
     const COPY_TIMEOUT: Duration = Duration::from_millis(800);
     const POLL: Duration = Duration::from_millis(10);
 
-    pub fn get_text() -> String {
-        match by_automation() {
-            Ok(text) if !text.is_empty() => return text,
+    fn foreground() -> isize {
+        unsafe { GetForegroundWindow() }.0 as isize
+    }
+
+    // Hotkeys run on the window event loop. Keep blocking UI Automation and clipboard work off it.
+    // A second press supersedes a slow first one, including one from the other selection hotkey.
+    pub fn read(source: Option<isize>, then: fn(Option<isize>, String)) {
+        static LATEST: AtomicU64 = AtomicU64::new(0);
+        let request = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+        let window = source.unwrap_or_else(foreground);
+        std::thread::spawn(move || {
+            let current = || {
+                window != 0 && foreground() == window && LATEST.load(Ordering::SeqCst) == request
+            };
+            if let Some(text) = capture(current, wait_for_keys_released, by_automation, || {
+                by_clipboard(window, current)
+            }) {
+                then(source, text);
+            }
+        });
+    }
+
+    // None cancels a request without stealing focus. Some("") reports an unreadable selection.
+    fn capture(
+        current: impl Fn() -> bool,
+        released: impl FnOnce() -> bool,
+        automation: impl FnOnce() -> Result<String, Box<dyn Error>>,
+        copy: impl FnOnce() -> Result<String, Box<dyn Error>>,
+    ) -> Option<String> {
+        if !released() {
+            return current().then(String::new);
+        }
+        if !current() {
+            return None;
+        }
+        let selection = automation();
+        if !current() {
+            return None;
+        }
+        match selection {
+            Ok(text) if !text.is_empty() => return Some(text),
             Ok(_) => info!("Selection: UI Automation found no selected text"),
             Err(e) => info!("Selection: UI Automation failed: {}", e),
         }
-        match by_clipboard() {
+        let text = match copy() {
             Ok(text) => text,
             Err(e) => {
                 warn!("Selection: copying failed: {}", e);
                 String::new()
             }
-        }
+        };
+        current().then_some(text)
     }
 
     // Whether a key of the keyboard is held down. Mouse buttons (0x01 to 0x06) do not count.
@@ -68,9 +112,20 @@ mod windows_impl {
 
     // Edge, Chrome with accessibility on, and UWP apps. Nothing is pressed.
     fn by_automation() -> Result<String, Box<dyn Error>> {
-        let _ = unsafe { CoInitialize(None) };
-        let automation: IUIAutomation =
-            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL) }?;
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let result = automation_selection();
+        unsafe { CoUninitialize() };
+        result
+    }
+
+    fn automation_selection() -> Result<String, Box<dyn Error>> {
+        let automation: IUIAutomation2 =
+            unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_ALL) }?;
+        // A hung accessibility provider must not hold up the copy fallback for many seconds.
+        unsafe {
+            automation.SetConnectionTimeout(400)?;
+            automation.SetTransactionTimeout(400)?;
+        }
         let element = unsafe { automation.GetFocusedElement() }?;
         let pattern: IUIAutomationTextPattern =
             unsafe { element.GetCurrentPatternAs(UIA_TextPatternId) }?;
@@ -89,16 +144,7 @@ mod windows_impl {
             Enigo, Key, Keyboard, Settings,
         };
 
-        if !wait_for_keys_released() {
-            info!("Selection: the shortcut is still held, copying anyway");
-        }
         let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-        // A key still held: an unassigned key pressed between Alt's (or Windows') press and its
-        // release keeps the release from counting as a tap that opens a menu
-        let _ = enigo.key(Key::Other(0xE8), Click);
-        for key in [Key::Control, Key::Alt, Key::Shift, Key::Meta] {
-            let _ = enigo.key(key, Release);
-        }
         enigo.key(Key::Control, Press).map_err(|e| e.to_string())?;
         let pressed = enigo.key(Key::C, Click).map_err(|e| e.to_string());
         let _ = enigo.key(Key::Control, Release);
@@ -138,29 +184,48 @@ mod windows_impl {
     }
 
     // Almost every app: press Ctrl+C and read the clipboard, then give it back what it held
-    fn by_clipboard() -> Result<String, Box<dyn Error>> {
+    fn by_clipboard(window: isize, current: impl Fn() -> bool) -> Result<String, Box<dyn Error>> {
+        static COPY: Mutex<()> = Mutex::new(());
+        let _guard = COPY.lock().unwrap();
         let mut clipboard = arboard::Clipboard::new()?;
-        let old_text = clipboard.get_text().ok();
+        let old_text = match clipboard.get_text() {
+            Ok(text) => Some(text),
+            Err(arboard::Error::ContentNotAvailable) => None,
+            Err(e) => return Err(e.into()),
+        };
         let old_image = match old_text {
             Some(_) => None,
-            None => clipboard.get_image().ok(),
+            None => match clipboard.get_image() {
+                Ok(image) => Some(image),
+                Err(arboard::Error::ContentNotAvailable) => None,
+                Err(e) => return Err(e.into()),
+            },
         };
+        // Reading the previous contents can itself advance the sequence (delayed rendering).
         let before = sequence();
+        if !current() || any_key_down() || sequence() != before {
+            return Err("focus, keys or clipboard changed before copy".into());
+        }
         press_copy()?;
 
+        // Finish restoring this copy before a newer press in the same window gets the lock.
         let start = Instant::now();
         let (copied, new_text) = read_copy(
             before,
             sequence,
             || clipboard.get_text(),
             || {
-                if start.elapsed() > COPY_TIMEOUT {
+                if start.elapsed() > COPY_TIMEOUT || foreground() != window {
                     return false;
                 }
                 std::thread::sleep(POLL);
                 true
             },
         )?;
+
+        if foreground() != window {
+            return Err("focus changed during copy".into());
+        }
 
         // On Windows these builders open the clipboard. Check the sequence while holding it
         // so a later copy is never overwritten. Restoration failure needn't lose the selection.
@@ -187,6 +252,49 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::cell::Cell;
+
+        #[test]
+        fn never_copies_while_the_shortcut_is_still_held() {
+            let result = capture(
+                || true,
+                || false,
+                || Ok(String::new()),
+                || Ok("wrong".into()),
+            );
+            assert_eq!(result, Some(String::new()));
+        }
+
+        #[test]
+        fn losing_focus_during_automation_cancels_both_paths() {
+            for text in ["", "previous selection"] {
+                let focused = Cell::new(true);
+                let result = capture(
+                    || focused.get(),
+                    || true,
+                    || {
+                        focused.set(false);
+                        Ok(text.into())
+                    },
+                    || panic!("must not copy from the next app"),
+                );
+                assert!(result.is_none());
+            }
+        }
+
+        #[test]
+        fn a_superseded_copy_cannot_open_a_window() {
+            let active = Cell::new(true);
+            let result = capture(
+                || active.get(),
+                || true,
+                || Ok(String::new()),
+                || {
+                    active.set(false);
+                    Ok("old".into())
+                },
+            );
+            assert!(result.is_none());
+        }
 
         #[test]
         fn waits_for_text_after_the_clipboard_is_emptied_or_busy() {
