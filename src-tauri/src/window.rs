@@ -618,11 +618,25 @@ pub fn translate_replace(window: Window, text: String) -> Result<(), String> {
 }
 
 fn store_selection(state: &StringWrapper, text: &str) -> bool {
-    if !text.trim().is_empty() {
-        state.0.lock().unwrap().replace_range(.., text);
-        true
-    } else {
-        false
+    // A new WebView reads this after the initial new_text event has already gone by.
+    let mut pending = state.0.lock().unwrap();
+    pending.clear();
+    if text.trim().is_empty() {
+        return false;
+    }
+    pending.push_str(text);
+    true
+}
+
+#[test]
+fn failed_selection_never_leaves_the_previous_request_for_a_new_window() {
+    let state = StringWrapper(std::sync::Mutex::new(String::new()));
+    for empty in ["", " \n\t"] {
+        assert!(store_selection(&state, "first selection"));
+        assert!(!store_selection(&state, empty));
+        assert!(state.0.lock().unwrap().is_empty());
+        assert!(store_selection(&state, "next selection"));
+        assert_eq!(*state.0.lock().unwrap(), "next selection");
     }
 }
 
@@ -631,15 +645,15 @@ pub fn selection_translate() {
     let source = foreground_window();
     let text = get_text();
     let state = APP.get().unwrap().state::<StringWrapper>();
-    let selected = store_selection(&state, &text);
-    if selected {
-        TRANSLATE_SOURCE.selected_in(source);
-    } else {
-        TRANSLATE_SOURCE.not_selected();
+    if !store_selection(&state, &text) {
+        crate::replace::notify(
+            "Could not read the selection",
+            "Select text in the active window, then press and release the shortcut.",
+        );
+        return;
     }
-
-    // With nothing selected there is nothing to wait for
-    let window = translate_window(None, selected);
+    TRANSLATE_SOURCE.selected_in(source);
+    let window = translate_window(None, true);
     window.emit("new_text", text).unwrap();
 }
 
