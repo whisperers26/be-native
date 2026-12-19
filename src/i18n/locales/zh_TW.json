@@ -201,7 +201,8 @@
         },
         "services": {
             "codex": {
-                "add_title": "Codex（ChatGPT 訂閱）"
+                "add_title": "Codex（ChatGPT 訂閱）",
+                "description": "若要使用 ChatGPT 訂閱，請安裝 Codex CLI，在終端機執行 codex login 並選擇「Sign in with ChatGPT」（使用 ChatGPT 登入）。無需 API 金鑰。儲存時會傳送一則簡短的測試請求。"
             },
             "help": "設定指南",
             "no_need": "無需設定",

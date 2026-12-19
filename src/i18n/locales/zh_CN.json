@@ -219,7 +219,8 @@
         },
         "services": {
             "codex": {
-                "add_title": "Codex（ChatGPT 订阅）"
+                "add_title": "Codex（ChatGPT 订阅）",
+                "description": "要使用 ChatGPT 订阅，请安装 Codex CLI，在终端运行 codex login 并选择“Sign in with ChatGPT”（使用 ChatGPT 登录）。无需 API 密钥。保存时会发送一条简短的测试请求。"
             },
             "help": "配置指南",
             "no_need": "无需配置",
