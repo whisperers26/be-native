@@ -251,12 +251,34 @@ describe('Translate window', () => {
         expect(screen.queryByText(/Detection failed/)).not.toBeInTheDocument();
     });
 
+    it.each([
+        { incremental: false, expected: 'second' },
+        { incremental: true, expected: 'first second' },
+    ])('sends the current selection on fast detection (incremental $incremental)', async ({ incremental, expected }) => {
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => 'first');
+        fakeTauri.store.set('incremental_translate', incremental);
+        httpMock.queue({ data: [[['一', 'first']], null, 'en'] }, { data: [[['二', expected]], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+
+        await screen.findByText('一');
+        fakeTauri.emit('new_text', 'second');
+        await screen.findByText('二');
+
+        expect(httpMock.calls.map((call) => call.options?.query)).toMatchObject([{ q: 'first' }, { q: expected }]);
+        expect(fakeTauri.unhandled).toEqual([]);
+    });
+
     it('puts a translation in place of the selection when its replace button is pressed', async () => {
         fakeTauri.command('get_text', () => 'hello world');
         fakeTauri.command('test_mode', () => true);
         fakeTauri.store.set('translate_detect_engine', 'local');
-        // Detected a moment later, as over IPC: the source box has its text by then.
-        fakeTauri.command('lang_detect', () => new Promise((done) => setTimeout(() => done('en'), 50)));
         httpMock.queue({ data: [[['你好世界', 'hello world']], null, 'en'] });
 
         render(
@@ -283,7 +305,6 @@ describe('Translate window', () => {
         fakeTauri.command('get_text', () => 'hello world');
         fakeTauri.command('test_mode', () => true);
         fakeTauri.store.set('translate_detect_engine', 'local');
-        fakeTauri.command('lang_detect', () => new Promise((done) => setTimeout(() => done('en'), 50)));
         httpMock.queue({ data: [[['你好世界', 'hello world']], null, 'en'] });
         render(
             <Provider>
