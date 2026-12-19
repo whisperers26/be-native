@@ -21,15 +21,16 @@ mod windows_impl {
     use std::error::Error;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
-    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    use windows::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
     use windows::Win32::UI::Accessibility::{
         CUIAutomation8, IUIAutomation2, IUIAutomationTextPattern, UIA_TextPatternId,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
     // How long the user may take to let go of the shortcut
     const RELEASE_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -154,6 +155,17 @@ mod windows_impl {
         unsafe { GetClipboardSequenceNumber() }
     }
 
+    fn process_id(window: HWND) -> u32 {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        pid
+    }
+
+    fn can_restore(focused: bool, source_pid: u32, owner_pid: u32) -> bool {
+        // Helpers and ownerless copies are common. Once focus moves, require positive attribution.
+        focused || (source_pid != 0 && source_pid == owner_pid)
+    }
+
     // EmptyClipboard can advance the sequence before the application has provided text.
     // Wait for a readable, consistent version, including when copying the same words twice.
     fn read_copy(
@@ -185,7 +197,12 @@ mod windows_impl {
     // Almost every app: press Ctrl+C and read the clipboard, then give it back what it held
     fn by_clipboard(window: isize, current: impl Fn() -> bool) -> Result<String, Box<dyn Error>> {
         let _guard = crate::clipboard::CLIPBOARD_USE.lock().unwrap();
-        let mut clipboard = arboard::Clipboard::new()?;
+        // Use Tauri's own clipboard mutex so a previous translation's auto-copy cannot land
+        // between the sequence snapshot and our read.
+        let manager = crate::APP.get().unwrap().clipboard_manager();
+        let mut locked = manager.clipboard.lock().unwrap();
+        let clipboard = locked.as_mut().map_err(|e| e.to_string())?;
+        let source_pid = process_id(HWND(window as _));
         let old_text = match clipboard.get_text() {
             Ok(text) => Some(text),
             Err(arboard::Error::ContentNotAvailable) => None,
@@ -221,7 +238,8 @@ mod windows_impl {
             },
         )?;
 
-        if foreground() != window {
+        let owner_pid = unsafe { GetClipboardOwner() }.map(process_id).unwrap_or(0);
+        if !can_restore(foreground() == window, source_pid, owner_pid) {
             return Err("focus changed during copy".into());
         }
 
@@ -250,6 +268,14 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::cell::Cell;
+
+        #[test]
+        fn after_a_focus_change_only_restore_a_copy_owned_by_the_source() {
+            assert!(can_restore(false, 42, 42));
+            assert!(!can_restore(false, 42, 23));
+            assert!(!can_restore(false, 0, 0));
+            assert!(can_restore(true, 42, 0));
+        }
 
         #[test]
         fn never_copies_while_the_shortcut_is_still_held() {
