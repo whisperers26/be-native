@@ -14,7 +14,7 @@ frontend in strict TypeScript in `src/`.
 ## Rules
 
 1. Never commit to `main`. Work on one branch per feature or fix, open a PR to
-   the fork, and merge it yourself with a merge commit once the checks pass.
+   the fork, and squash merge it yourself once the checks pass.
    Procedure: [git-workflow.md](docs/agents/git-workflow.md).
 2. If the owner explicitly asks to review a PR, open it and stop. Do not merge.
 3. Never push to, open PRs against, or add a remote for upstream

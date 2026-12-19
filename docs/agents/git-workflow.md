@@ -26,9 +26,8 @@ git switch -c <type>/<slug>
 `<slug>` is a few lowercase words joined by `-`, for example
 `fix/ocr-empty-result`.
 
-If `git switch -c` says the branch already exists, it is left over from a
-merged PR: delete it with `git branch -d <type>/<slug>` and create it again
-from `main`. Never build on the old one.
+If the branch already exists, check whether it is left over from a merged
+PR before deleting it (see step 5 below). Never discard unmerged work.
 
 ## Commits
 
@@ -74,15 +73,18 @@ say why when the diff does not make it obvious.
    gh pr checks <branch> --repo whisperers26/be-native --watch
    ```
 
-5. Merge with a merge commit. Never squash: squashing collapses the small
-   commits above into one. Then delete your local copy of the branch:
-   `--delete-branch` removes it on GitHub, but with `--repo` it leaves the
-   local one behind.
+5. Use a squash merge by default. Keep the small commits for review on the
+   branch. After merging, verify the PR is merged and the local branch tip
+   matches the PR's `headRefOid` before deleting it locally. A squash creates
+   a new commit, so Git may need `-D` to remove the verified branch.
 
    ```bash
-   gh pr merge <branch> --repo whisperers26/be-native --merge --delete-branch
+   gh pr merge <branch> --repo whisperers26/be-native --squash --delete-branch
    git switch main && git pull --ff-only --prune
-   git branch -d <branch>
+   gh pr view <number> --repo whisperers26/be-native --json state,headRefOid
+   git rev-parse <branch>
+   # Only after verifying MERGED and matching commit IDs
+   git branch -D <branch>
    ```
 
 ### When the owner asks to review
