@@ -146,12 +146,33 @@ fn find_executable(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+// The Windows desktop app keeps a CLI under a version-specific subdirectory. Use the
+// newest available copy only if there is no explicit path or regular CLI installation.
+#[cfg(target_os = "windows")]
+fn desktop_codex(local: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(local.join("OpenAI/Codex/bin"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join("codex.exe"))
+        .filter(|path| path.is_file())
+        .max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())
+}
+
 fn executable(spec: &Spec) -> Result<PathBuf, String> {
     if !spec.command.is_empty() {
         return Ok(PathBuf::from(&spec.command));
     }
     let name = if spec.provider == CODEX { "codex" } else { "claude" };
-    find_executable(name).ok_or(format!(
+    let program = find_executable(name);
+    #[cfg(target_os = "windows")]
+    let program = program.or_else(|| {
+        if spec.provider == CODEX {
+            desktop_codex(&dirs::data_local_dir()?)
+        } else {
+            None
+        }
+    });
+    program.ok_or(format!(
         "{name} was not found. Install it, or set its path in the service settings."
     ))
 }
@@ -805,6 +826,23 @@ mod tests {
             codex_args(&spec(CODEX, "", "default")),
             ["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "-"]
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn finds_the_codex_desktop_cli_outside_path() {
+        let local = std::env::temp_dir().join(format!("be-native-codex-{}", std::process::id()));
+        std::fs::create_dir(&local).unwrap();
+        let bin = local.join("OpenAI/Codex/bin");
+        let program = bin.join("d8dfab353c0001dc/codex.exe");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(bin.join("unrelated.exe"), []).unwrap();
+        let missing = desktop_codex(&local);
+        std::fs::write(&program, []).unwrap();
+        let found = desktop_codex(&local);
+        std::fs::remove_dir_all(&local).unwrap();
+        assert_eq!(missing, None);
+        assert_eq!(found, Some(program));
     }
 
     #[test]
