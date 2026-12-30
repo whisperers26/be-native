@@ -67,9 +67,7 @@ mod windows_impl {
         automation: impl FnOnce() -> Result<String, Box<dyn Error>>,
         copy: impl FnOnce() -> Result<String, Box<dyn Error>>,
     ) -> Option<String> {
-        if !released() {
-            return current().then(String::new);
-        }
+        let can_copy = released();
         if !current() {
             return None;
         }
@@ -82,6 +80,10 @@ mod windows_impl {
             Ok(_) => info!("Selection: UI Automation found no selected text"),
             Err(e) => info!("Selection: UI Automation failed: {}", e),
         }
+        if !can_copy {
+            warn!("Selection: keys still down, skipping Ctrl+C");
+            return Some(String::new());
+        }
         let text = match copy() {
             Ok(text) => text,
             Err(e) => {
@@ -92,16 +94,29 @@ mod windows_impl {
         current().then_some(text)
     }
 
-    // Whether a key of the keyboard is held down. Mouse buttons (0x01 to 0x06) do not count.
-    fn any_key_down() -> bool {
-        (0x08..=0xFE).any(|vk| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0)
+    // Do not mix a simulated Ctrl+C with a shortcut or typing. Windows also reports unrelated
+    // virtual keys (media controls, gamepads, IME processing) that need never be released here.
+    fn any_key_down(down: impl FnMut(i32) -> bool) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        (VK_BACK.0..=VK_CAPITAL.0)
+            .chain([VK_ESCAPE.0])
+            .chain(VK_SPACE.0..=VK_F24.0)
+            .chain(VK_LSHIFT.0..=VK_RMENU.0)
+            .chain(VK_OEM_1.0..=VK_OEM_3.0)
+            .chain(VK_OEM_4.0..=VK_OEM_8.0)
+            .chain([VK_OEM_102.0])
+            .map(i32::from)
+            .any(down)
     }
 
-    // Wait until the user has let go of every key, so that keys pressed in software do not mix with
-    // the shortcut's. Says whether they did before the timeout.
+    fn key_down(vk: i32) -> bool {
+        unsafe { GetAsyncKeyState(vk) < 0 }
+    }
+
+    // UI Automation can still read a selection after a timeout. Only the copy requires key-up.
     fn wait_for_keys_released() -> bool {
         let start = Instant::now();
-        while any_key_down() {
+        while any_key_down(key_down) {
             if start.elapsed() > RELEASE_TIMEOUT {
                 return false;
             }
@@ -218,7 +233,7 @@ mod windows_impl {
         };
         // Reading the previous contents can itself advance the sequence (delayed rendering).
         let before = sequence();
-        if !current() || any_key_down() || sequence() != before {
+        if !current() || any_key_down(key_down) || sequence() != before {
             return Err("focus, keys or clipboard changed before copy".into());
         }
         press_copy()?;
@@ -268,6 +283,36 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::cell::Cell;
+
+        #[test]
+        fn copy_waits_for_typing_and_modifiers_but_not_unrelated_virtual_keys() {
+            use windows::Win32::UI::Input::KeyboardAndMouse::*;
+            for key in [
+                VK_MENU, VK_SHIFT, VK_CONTROL, VK_C, VK_Q, VK_E, VK_LWIN, VK_RWIN,
+            ] {
+                assert!(any_key_down(|vk| vk == i32::from(key.0)));
+            }
+            for key in [
+                VK_LBUTTON,
+                VK_VOLUME_UP,
+                VK_GAMEPAD_A,
+                VK_PROCESSKEY,
+                VK_PACKET,
+            ] {
+                assert!(!any_key_down(|vk| vk == i32::from(key.0)), "{key:?}");
+            }
+        }
+
+        #[test]
+        fn a_key_timeout_does_not_discard_a_readable_accessibility_selection() {
+            let result = capture(
+                || true,
+                || false,
+                || Ok("current selection".into()),
+                || panic!("do not simulate Ctrl+C while keys are held"),
+            );
+            assert_eq!(result.as_deref(), Some("current selection"));
+        }
 
         #[test]
         fn after_a_focus_change_only_restore_a_copy_owned_by_the_source() {
