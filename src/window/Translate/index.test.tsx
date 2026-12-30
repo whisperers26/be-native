@@ -19,6 +19,25 @@ import Translate from './index';
 vi.mock('@tauri-apps/api/fs', { spy: true });
 
 describe('Translate window', () => {
+    it('opens with a usable service when a configured plugin is gone', async () => {
+        const configured = ['plugin_missing@abc', 'google'];
+        fakeTauri.store.set('translate_service_list', configured);
+        fakeTauri.store.set('collection_service_list', ['plugin_missing@def']);
+        fakeTauri.command('get_text', () => 'first');
+        httpMock.queue({ data: [[['一', 'first']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByText('一');
+        expect(await screen.findByText('Plugin unavailable')).toBeInTheDocument();
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+        expect(fakeTauri.store.get('translate_service_list')).toEqual(configured);
+    });
+
     it('still shows a selection when an unrelated plugin manifest is broken', async () => {
         fakeTauri.store.set('translate_service_list', []);
         fakeTauri.command('get_text', () => 'selected text');

@@ -2,6 +2,7 @@
     "translation": {
         "common": {
             "selection_unavailable": "无法读取选中的文字。请在这里粘贴文字并按回车键。",
+            "plugin_unavailable": "插件不可用",
             "ok": "确定",
             "cancel": "取消",
             "save": "保存",

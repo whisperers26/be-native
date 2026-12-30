@@ -86,6 +86,12 @@ export default function TargetArea(props: TargetAreaProps) {
         const instanceConfig = serviceInstanceConfigMap[instanceKey] ?? {};
         return getDisplayInstanceName(instanceConfig[INSTANCE_NAME_CONFIG_KEY], serviceNameSupplier);
     }
+    // A configured instance can outlive its plugin. Keep its place in the list and let
+    // the other cards translate even if this card has no metadata.
+    function pluginName(instanceKey: string) {
+        const service = getServiceName(instanceKey);
+        return getInstanceName(instanceKey, () => pluginList.translate[service]?.display ?? service);
+    }
 
     // A value from useConfig is null until the settings have been read, and ttsPluginInfo is undefined until a TTS
     // plugin's info.json has. The few uses below that do not check take them with `!`: a translation or a button
@@ -229,6 +235,12 @@ export default function TargetArea(props: TargetAreaProps) {
 
         if (whetherPluginService(currentTranslateServiceInstanceKey)) {
             const pluginInfo = pluginList['translate'][translateServiceName];
+            if (!pluginInfo?.language) {
+                setIsLoading(false);
+                setError(t('common.plugin_unavailable'));
+                setHide(false);
+                return;
+            }
             if (sourceLanguage in pluginInfo.language && targetLanguage in pluginInfo.language) {
                 let newTargetLanguage = targetLanguage;
                 if (sourceLanguage === 'auto' && targetLanguage === detectLanguage) {
@@ -481,7 +493,7 @@ export default function TargetArea(props: TargetAreaProps) {
                                             src={
                                                 pluginList['translate'][
                                                     getServiceName(currentTranslateServiceInstanceKey)
-                                                ].icon
+                                                ]?.icon
                                             }
                                             className='h-[20px] my-auto'
                                         />
@@ -498,7 +510,7 @@ export default function TargetArea(props: TargetAreaProps) {
                                 }
                             >
                                 {whetherPluginService(currentTranslateServiceInstanceKey) ? (
-                                    <div className='my-auto'>{`${getInstanceName(currentTranslateServiceInstanceKey, () => pluginList['translate'][getServiceName(currentTranslateServiceInstanceKey)].display)} `}</div>
+                                    <div className='my-auto'>{pluginName(currentTranslateServiceInstanceKey)}</div>
                                 ) : (
                                     <div className='my-auto'>
                                         {getInstanceName(currentTranslateServiceInstanceKey, () =>
@@ -524,7 +536,7 @@ export default function TargetArea(props: TargetAreaProps) {
                                         startContent={
                                             whetherPluginService(instanceKey) ? (
                                                 <img
-                                                    src={pluginList['translate'][getServiceName(instanceKey)].icon}
+                                                    src={pluginList['translate'][getServiceName(instanceKey)]?.icon}
                                                     className='h-[20px] my-auto'
                                                 />
                                             ) : (
@@ -540,7 +552,7 @@ export default function TargetArea(props: TargetAreaProps) {
                                         }
                                     >
                                         {whetherPluginService(instanceKey) ? (
-                                            <div className='my-auto'>{`${getInstanceName(instanceKey, () => pluginList['translate'][getServiceName(instanceKey)].display)} `}</div>
+                                            <div className='my-auto'>{pluginName(instanceKey)}</div>
                                         ) : (
                                             <div className='my-auto'>
                                                 {getInstanceName(instanceKey, () =>
@@ -804,6 +816,7 @@ export default function TargetArea(props: TargetAreaProps) {
                                                     getServiceName(currentTranslateServiceInstanceKey)
                                                 ];
                                             if (
+                                                pluginInfo?.language &&
                                                 newSourceLanguage in pluginInfo.language &&
                                                 newTargetLanguage in pluginInfo.language
                                             ) {
@@ -928,6 +941,12 @@ export default function TargetArea(props: TargetAreaProps) {
                             {/* available collection service instance */}
                             {collectionServiceList &&
                                 collectionServiceList.map((collectionServiceInstanceName) => {
+                                    if (
+                                        whetherPluginService(collectionServiceInstanceName) &&
+                                        !pluginList.collection[getServiceName(collectionServiceInstanceName)]
+                                    ) {
+                                        return null;
+                                    }
                                     return (
                                         <Button
                                             key={collectionServiceInstanceName}
