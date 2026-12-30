@@ -7,12 +7,13 @@
 // nothing and a Ctrl+V pastes nowhere, until the user clicks into the page again. Here the copy
 // waits until the keys are let go, and waits longer for the app to put the text on the clipboard.
 
-pub fn read(then: fn(Option<isize>, String)) {
+pub fn read(action: &'static str, then: fn(Option<isize>, String)) {
+    log::info!("Selection: {action} requested");
     let source = crate::replace::foreground_window();
     #[cfg(not(target_os = "windows"))]
     then(source, selection::get_text());
     #[cfg(target_os = "windows")]
-    windows_impl::read(source, then);
+    windows_impl::read(action, source, then);
 }
 
 #[cfg(target_os = "windows")]
@@ -77,11 +78,12 @@ mod windows_impl {
 
     // Hotkeys run on the window event loop. Keep blocking UI Automation and clipboard work off it.
     // A second press supersedes a slow first one, including one from the other selection hotkey.
-    pub fn read(source: Option<isize>, then: fn(Option<isize>, String)) {
+    pub fn read(action: &'static str, source: Option<isize>, then: fn(Option<isize>, String)) {
         static LATEST: AtomicU64 = AtomicU64::new(0);
         let request = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
         let window = source.unwrap_or_else(foreground);
         std::thread::spawn(move || {
+            let started = Instant::now();
             let current = move || {
                 still_focused(window, foreground) && LATEST.load(Ordering::SeqCst) == request
             };
@@ -95,7 +97,28 @@ mod windows_impl {
                     })
                 },
             ) {
+                let outcome = if text.trim().is_empty() {
+                    "unreadable"
+                } else {
+                    "captured"
+                };
+                info!(
+                    "Selection #{request}: {action} {outcome} after {:?}",
+                    started.elapsed()
+                );
                 then(source, text);
+            } else {
+                let reason = if LATEST.load(Ordering::SeqCst) != request {
+                    "superseded"
+                } else if window == 0 {
+                    "no foreground window"
+                } else {
+                    "focus changed"
+                };
+                info!(
+                    "Selection #{request}: {action} cancelled ({reason}) after {:?}",
+                    started.elapsed()
+                );
             }
         });
     }

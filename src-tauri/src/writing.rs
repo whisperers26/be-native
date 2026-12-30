@@ -68,7 +68,7 @@ fn open(text: Option<String>) {
 
 // Improve the text selected in the app that has the focus
 pub fn selection_writing() {
-    crate::selected_text::read(improve_selection);
+    crate::selected_text::read("writing", improve_selection);
 }
 
 fn improve_selection(source: Option<isize>, text: String) {

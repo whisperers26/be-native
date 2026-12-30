@@ -637,7 +637,7 @@ fn failed_selection_never_leaves_the_previous_request_for_a_new_window() {
 }
 
 pub fn selection_translate() {
-    crate::selected_text::read(translate_selection);
+    crate::selected_text::read("translate", translate_selection);
 }
 
 fn translate_selection(source: Option<isize>, text: String) {
