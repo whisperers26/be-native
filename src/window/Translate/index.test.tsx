@@ -1,4 +1,5 @@
 import { NextUIProvider } from '@nextui-org/react';
+import { exists, readDir, readTextFile } from '@tauri-apps/api/fs';
 import { appWindow } from '@tauri-apps/api/window';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider } from 'jotai';
@@ -15,7 +16,26 @@ vi.hoisted(() => {
 
 import Translate from './index';
 
+vi.mock('@tauri-apps/api/fs', { spy: true });
+
 describe('Translate window', () => {
+    it('still shows a selection when an unrelated plugin manifest is broken', async () => {
+        fakeTauri.store.set('translate_service_list', []);
+        fakeTauri.command('get_text', () => 'selected text');
+        vi.mocked(exists).mockResolvedValueOnce(true);
+        vi.mocked(readDir).mockResolvedValueOnce([{ name: 'broken', path: 'plugins/translate/broken' }]);
+        vi.mocked(readTextFile).mockResolvedValueOnce('{');
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByDisplayValue('selected text');
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+    });
+
     it('does not restore a late result after switching to manual input', async () => {
         fakeTauri.command('test_mode', () => true);
         fakeTauri.command('get_text', () => 'first');

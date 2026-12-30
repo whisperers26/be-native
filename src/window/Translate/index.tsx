@@ -9,6 +9,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { BsPinFill } from 'react-icons/bs';
 import { invoke } from '@tauri-apps/api';
+import { warn } from 'tauri-plugin-log-api';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 
 import LanguageArea from './components/LanguageArea';
@@ -389,16 +390,26 @@ export default function Translate() {
 
     const loadPluginList = async () => {
         const serviceTypeList = ['translate', 'tts', 'recognize', 'collection'];
-        let temp: PluginList = {};
+        const temp: PluginList = {};
         for (const serviceType of serviceTypeList) {
             temp[serviceType] = {};
-            if (await exists(`plugins/${serviceType}`, { dir: BaseDirectory.AppConfig })) {
-                const plugins = await readDir(`plugins/${serviceType}`, { dir: BaseDirectory.AppConfig });
-                for (const plugin of plugins) {
+            // SourceArea cannot show the window until this list is ready. Keep working
+            // services available even during an incomplete plugin install or removal.
+            const directory = `plugins/${serviceType}`;
+            let plugins;
+            try {
+                if (!(await exists(directory, { dir: BaseDirectory.AppConfig }))) continue;
+                plugins = await readDir(directory, { dir: BaseDirectory.AppConfig });
+            } catch (error) {
+                void warn(`Translate: could not list ${directory}: ${error}`);
+                continue;
+            }
+            for (const plugin of plugins) {
+                try {
                     const infoStr = await readTextFile(`plugins/${serviceType}/${plugin.name}/info.json`, {
                         dir: BaseDirectory.AppConfig,
                     });
-                    let pluginInfo = JSON.parse(infoStr);
+                    const pluginInfo = JSON.parse(infoStr);
                     if ('icon' in pluginInfo) {
                         const appConfigDirPath = await appConfigDir();
                         const iconPath = await join(
@@ -409,6 +420,8 @@ export default function Translate() {
                     }
                     // readDir lists children, and every child has a name.
                     temp[serviceType][plugin.name!] = pluginInfo;
+                } catch (error) {
+                    void warn(`Translate: could not load ${directory}/${plugin.name}: ${error}`);
                 }
             }
         }
