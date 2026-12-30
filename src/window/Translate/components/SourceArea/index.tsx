@@ -64,6 +64,7 @@ export default function SourceArea(props: SourceAreaProps) {
     const [rememberWindowSize] = useConfig('translate_remember_window_size', false);
     const [ttsPluginInfo, setTtsPluginInfo] = useState<PluginInfo>();
     const [windowType, setWindowType] = useState('[SELECTION_TRANSLATE]');
+    const [selectionMissing, setSelectionMissing] = useState(false);
     const toastStyle = useToastStyle();
     const { t } = useTranslation();
     // The textarea is always rendered, so the ref is set before any effect or handler runs.
@@ -74,7 +75,7 @@ export default function SourceArea(props: SourceAreaProps) {
     // handleNewText and handleSpeak run after the settings have been read, so they take values from useConfig (null
     // until then) with `!`. handleSpeak takes ttsPluginInfo the same way, but it never arrives for an uninstalled
     // plugin (known-issues.md).
-    const handleNewText = async (text: string) => {
+    const handleNewText = async (value: string | null) => {
         const request = ++latestRequest.current;
         const current = () => request === latestRequest.current;
         const submit = (value: string) => {
@@ -82,7 +83,8 @@ export default function SourceArea(props: SourceAreaProps) {
                 if (current()) setSourceBusy(null);
             });
         };
-        text = text.trim();
+        const text = value?.trim() ?? '';
+        setSelectionMissing(value === null);
         // Busy until the text is ready for the cards, or it is clear that none is coming.
         setSourceBusy(text === '[IMAGE_TRANSLATE]' ? 'image' : 'text');
         if (hideWindow && text !== '[INPUT_TRANSLATE]') {
@@ -93,10 +95,10 @@ export default function SourceArea(props: SourceAreaProps) {
         }
         // 清空检测语言
         setDetectLanguage('');
-        if (text === '[INPUT_TRANSLATE]') {
+        if (value === null || text === '[INPUT_TRANSLATE]') {
             setWindowType('[INPUT_TRANSLATE]');
-            // @ts-expect-error known bug (known-issues.md): the setter ignores the second argument
-            setSourceText('', true);
+            setSourceText('');
+            syncSourceText();
             setSourceBusy(null);
         } else if (text === '[IMAGE_TRANSLATE]') {
             setWindowType('[IMAGE_TRANSLATE]');
@@ -208,6 +210,10 @@ export default function SourceArea(props: SourceAreaProps) {
             submit(newText);
         }
     };
+
+    useEffect(() => {
+        if (windowType === '[INPUT_TRANSLATE]') textAreaRef.current.focus();
+    }, [windowType, selectionMissing]);
 
     const keyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
         if (event.key === 'Enter' && !event.shiftKey) {
@@ -433,6 +439,7 @@ export default function SourceArea(props: SourceAreaProps) {
                     <textarea
                         autoFocus
                         ref={textAreaRef}
+                        placeholder={selectionMissing ? t('common.selection_unavailable') : undefined}
                         className={`text-[${appFontSize}px] bg-content1 h-full resize-none outline-none`}
                         value={sourceText}
                         onKeyDown={keyDown}

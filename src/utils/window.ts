@@ -2,17 +2,18 @@ import { invoke } from '@tauri-apps/api/tauri';
 import { listen } from '@tauri-apps/api/event';
 
 // Subscribe before reading the initial text. A request during startup supersedes the pending read.
-export function listenForText(event: string, command: string, start: (value: string) => void) {
+// A null payload means capture failed. It is distinct from an empty text supplied by the API.
+export function listenForText(event: string, command: string, start: (value: string | null) => void) {
     let active = true;
     let receivedEvent = false;
-    const unlisten = listen<string>(event, ({ payload }) => {
+    const unlisten = listen<string | null>(event, ({ payload }) => {
         if (!active) return;
         receivedEvent = true;
         start(payload);
     });
     void unlisten.then(async () => {
         if (!active || receivedEvent) return;
-        const text = await invoke<string>(command);
+        const text = await invoke<string | null>(command);
         if (active && !receivedEvent) start(text);
     });
     return () => {

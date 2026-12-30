@@ -1,6 +1,7 @@
 {
     "translation": {
         "common": {
+            "selection_unavailable": "선택한 텍스트를 읽지 못했습니다. 여기에 텍스트를 붙여넣고 Enter 키를 누르세요.",
             "ok": "Ok",
             "cancel": "취소",
             "save": "저장",

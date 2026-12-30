@@ -16,6 +16,31 @@ vi.hoisted(() => {
 import Translate from './index';
 
 describe('Translate window', () => {
+    it('offers manual input after a missed selection without reusing the old result', async () => {
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => 'first');
+        fakeTauri.store.set('hide_source', true);
+        httpMock.queue({ data: [[['一', 'first']], null, 'en'] }, { data: [[['二', 'second']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByText('一');
+        await act(async () => fakeTauri.emit('new_text', null));
+        const input = screen.getByPlaceholderText(/could not read the selection/i);
+        expect(input).toHaveValue('');
+        expect(input.closest('.hidden')).toBeNull();
+        expect(screen.queryByText('一')).not.toBeInTheDocument();
+        expect(httpMock.calls).toHaveLength(1);
+        fireEvent.change(input, { target: { value: 'second' } });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await screen.findByText('二');
+        expect(httpMock.calls.map((call) => call.options?.query)).toMatchObject([{ q: 'first' }, { q: 'second' }]);
+    });
+
     it('closes only on a blur that has not been superseded by new text', async () => {
         const close = vi.spyOn(appWindow, 'close');
         vi.spyOn(appWindow, 'isFocused').mockResolvedValue(false);

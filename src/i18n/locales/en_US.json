@@ -1,6 +1,7 @@
 {
     "translation": {
         "common": {
+            "selection_unavailable": "Could not read the selection. Paste text here and press Enter.",
             "ok": "OK",
             "cancel": "Cancel",
             "save": "Save",

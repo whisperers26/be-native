@@ -32,6 +32,28 @@ function open(text = 'me and him goes') {
 }
 
 describe('Writing window', () => {
+    it('offers manual input when the selection is unavailable and waits for Enter', async () => {
+        fakeTauri.command('get_writing_text', () => null);
+        httpMock.queue(answer('Rewritten'));
+        render(
+            <NextUIProvider>
+                <Writing />
+            </NextUIProvider>
+        );
+        const input = await screen.findByPlaceholderText(/could not read the selection/i);
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+        fireEvent.change(input, { target: { value: 'my text' } });
+        fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+        expect(httpMock.calls).toHaveLength(0);
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await screen.findByText('Rewritten');
+        expect(messages()).toEqual(['\nmy text']);
+        await act(async () => fakeTauri.emit('new_writing_text', null));
+        expect(screen.queryByText('Rewritten')).not.toBeInTheDocument();
+        expect(screen.getByPlaceholderText(/could not read the selection/i)).toHaveValue('');
+        expect(messages()).toHaveLength(1);
+    });
+
     it('cancels the previous blur on a new selection even before focus returns', async () => {
         const close = vi.spyOn(appWindow, 'close');
         vi.spyOn(appWindow, 'isFocused').mockResolvedValue(false);

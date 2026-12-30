@@ -66,6 +66,7 @@ export default function Writing() {
 
     // The text to improve. Each new one starts the window over: `version` makes its boxes new ones.
     const [text, setText] = useState('');
+    const [selectionMissing, setSelectionMissing] = useState(false);
     const [version, setVersion] = useState(0);
     // The boxes after the default ones, in the order they were asked for, so that a box stays where it is.
     const [moreSpecs, setMoreSpecs] = useState<ResultSpec[]>([]);
@@ -77,8 +78,9 @@ export default function Writing() {
     const [pinned, setPinned] = useState(false);
 
     useEffect(() => {
-        const start = (value: string) => {
-            setText(value.trim());
+        const start = (value: string | null) => {
+            setSelectionMissing(value === null);
+            setText(value?.trim() ?? '');
             setVersion((count) => count + 1);
             setMoreSpecs([]);
             setTonesAsked(false);
@@ -263,6 +265,24 @@ export default function Writing() {
                     className={`h-[calc(100vh-35px)] px-[8px] ${capped ? 'overflow-y-auto' : 'overflow-hidden'}`}
                 >
                     <div ref={contentRef}>
+                        {selectionMissing && (
+                            <textarea
+                                key={version}
+                                autoFocus
+                                rows={3}
+                                className='w-full rounded-[10px] bg-content1 p-3 text-sm outline-none focus:ring-1 focus:ring-primary'
+                                placeholder={t('common.selection_unavailable')}
+                                aria-label={t('common.selection_unavailable')}
+                                onKeyDown={(event) => {
+                                    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+                                    event.preventDefault();
+                                    const value = event.currentTarget.value.trim();
+                                    if (!value) return;
+                                    setSelectionMissing(false);
+                                    setText(value);
+                                }}
+                            />
+                        )}
                         {services.length === 0 && (
                             <p className='pb-[8px] text-[14px] text-default-500'>{t('writing.no_service')}</p>
                         )}
