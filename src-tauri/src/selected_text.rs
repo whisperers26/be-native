@@ -46,6 +46,22 @@ mod windows_impl {
         unsafe { GetForegroundWindow() }.0 as isize
     }
 
+    fn still_focused(window: isize, mut active: impl FnMut() -> isize) -> bool {
+        if window == 0 {
+            return false;
+        }
+        // GetForegroundWindow can be null during activation. Give the original window a few
+        // polls to return, but never wait through an actual switch to another window.
+        for _ in 0..6 {
+            let now = active();
+            if now != 0 {
+                return now == window;
+            }
+            std::thread::sleep(POLL);
+        }
+        false
+    }
+
     // Per-call COM timeouts don't bound activation, cleanup, or a sequence of provider calls.
     // Only the receiver can deliver a selection. A late result has nowhere to go.
     fn within(
@@ -67,7 +83,7 @@ mod windows_impl {
         let window = source.unwrap_or_else(foreground);
         std::thread::spawn(move || {
             let current = move || {
-                window != 0 && foreground() == window && LATEST.load(Ordering::SeqCst) == request
+                still_focused(window, foreground) && LATEST.load(Ordering::SeqCst) == request
             };
             if let Some(text) = capture(
                 current,
@@ -294,7 +310,7 @@ mod windows_impl {
         // send a late Ctrl+C. An already-issued copy still gets to restore the clipboard.
         let deadline = Instant::now() + timeout;
         within(timeout, move || {
-            copy(&|| Instant::now() < deadline && current())
+            copy(&|| current() && Instant::now() < deadline)
         })
     }
 
@@ -349,7 +365,7 @@ mod windows_impl {
             sequence,
             || clipboard.get_text(),
             || {
-                if start.elapsed() > COPY_TIMEOUT || foreground() != window {
+                if start.elapsed() > COPY_TIMEOUT || !still_focused(window, foreground) {
                     return false;
                 }
                 std::thread::sleep(POLL);
@@ -387,6 +403,15 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::cell::Cell;
+
+        #[test]
+        fn a_gap_in_activation_may_only_resolve_to_the_original_window() {
+            let mut temporary = [0, 0, 42].into_iter();
+            assert!(still_focused(42, || temporary.next().unwrap()));
+            let mut switched = [0, 7, 42].into_iter();
+            assert!(!still_focused(42, || switched.next().unwrap()));
+            assert!(!still_focused(0, || 0));
+        }
 
         #[test]
         fn a_blocked_clipboard_read_cannot_send_ctrl_c_after_timeout() {
