@@ -9,8 +9,8 @@ use std::io::Read;
 use tauri::Manager;
 
 #[tauri::command]
-pub fn get_text(state: tauri::State<StringWrapper>) -> String {
-    return state.0.lock().unwrap().to_string();
+pub fn get_text(state: tauri::State<StringWrapper>) -> Option<String> {
+    state.0.lock().unwrap().clone()
 }
 
 #[tauri::command]

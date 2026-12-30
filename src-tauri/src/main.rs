@@ -55,8 +55,8 @@ use writing::{fit_writing_window, get_writing_text, writing_replace, WritingText
 // Global AppHandle
 pub static APP: OnceCell<tauri::AppHandle> = OnceCell::new();
 
-// Text to be translated
-pub struct StringWrapper(pub Mutex<String>);
+// None is an unreadable selection. An empty text sent over HTTP is still Some("").
+pub struct StringWrapper(pub Mutex<Option<String>>);
 
 fn main() {
     let mut context = tauri::generate_context!();
@@ -106,7 +106,7 @@ fn main() {
                 info!("First Run, opening config window");
                 config_window();
             }
-            app.manage(StringWrapper(Mutex::new("".to_string())));
+            app.manage(StringWrapper(Mutex::new(None)));
             app.manage(WritingText(Mutex::new("".to_string())));
             // Update Tray Menu
             update_tray(app.app_handle(), "".to_string(), "".to_string());

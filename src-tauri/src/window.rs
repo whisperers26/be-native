@@ -617,26 +617,22 @@ pub fn translate_replace(window: Window, text: String) -> Result<(), String> {
     put_in_place(&window, &TRANSLATE_SOURCE, text)
 }
 
-fn store_selection(state: &StringWrapper, text: &str) -> bool {
+fn store_selection<'a>(state: &StringWrapper, text: &'a str) -> Option<&'a str> {
     // A new WebView reads this after the initial new_text event has already gone by.
-    let mut pending = state.0.lock().unwrap();
-    pending.clear();
-    if text.trim().is_empty() {
-        return false;
-    }
-    pending.push_str(text);
-    true
+    let selection = (!text.trim().is_empty()).then_some(text);
+    *state.0.lock().unwrap() = selection.map(str::to_owned);
+    selection
 }
 
 #[test]
 fn failed_selection_never_leaves_the_previous_request_for_a_new_window() {
-    let state = StringWrapper(std::sync::Mutex::new(String::new()));
+    let state = StringWrapper(std::sync::Mutex::new(None));
     for empty in ["", " \n\t"] {
-        assert!(store_selection(&state, "first selection"));
-        assert!(!store_selection(&state, empty));
-        assert!(state.0.lock().unwrap().is_empty());
-        assert!(store_selection(&state, "next selection"));
-        assert_eq!(*state.0.lock().unwrap(), "next selection");
+        assert!(store_selection(&state, "first selection").is_some());
+        assert_eq!(store_selection(&state, empty), None);
+        assert!(state.0.lock().unwrap().is_none());
+        assert!(store_selection(&state, "next selection").is_some());
+        assert_eq!(state.0.lock().unwrap().as_deref(), Some("next selection"));
     }
 }
 
@@ -646,16 +642,25 @@ pub fn selection_translate() {
 
 fn translate_selection(source: Option<isize>, text: String) {
     let state = APP.get().unwrap().state::<StringWrapper>();
-    if !store_selection(&state, &text) {
+    let selection = store_selection(&state, &text);
+    if selection.is_some() {
+        TRANSLATE_SOURCE.selected_in(source);
+    } else if !cfg!(target_os = "windows")
+        || get("translate_hide_window").is_some_and(|v| v == true)
+    {
         crate::replace::notify(
             "Could not read the selection",
             "Select text in the active window, then press and release the shortcut.",
         );
         return;
+    } else {
+        // Text entered into the fallback input has no selection to replace.
+        TRANSLATE_SOURCE.not_selected();
     }
-    TRANSLATE_SOURCE.selected_in(source);
-    let window = translate_window(None, true);
-    window.emit("new_text", text).unwrap();
+    let window = translate_window(None, selection.is_some());
+    if let Err(error) = window.emit("new_text", selection) {
+        warn!("Translate: could not deliver selection: {error}");
+    }
 }
 
 pub fn input_translate() {
@@ -663,11 +668,7 @@ pub fn input_translate() {
     let app_handle = APP.get().unwrap();
     // Clear State
     let state: tauri::State<StringWrapper> = app_handle.state();
-    state
-        .0
-        .lock()
-        .unwrap()
-        .replace_range(.., "[INPUT_TRANSLATE]");
+    *state.0.lock().unwrap() = Some("[INPUT_TRANSLATE]".into());
     let window = translate_window(None, false);
     let position_type = match get("translate_window_position") {
         Some(v) => v.as_str().unwrap().to_string(),
@@ -685,7 +686,7 @@ pub fn text_translate(text: String) {
     let app_handle = APP.get().unwrap();
     // Clear State
     let state: tauri::State<StringWrapper> = app_handle.state();
-    state.0.lock().unwrap().replace_range(.., &text);
+    *state.0.lock().unwrap() = Some(text.clone());
     let window = translate_window(None, !text.trim().is_empty());
     window.emit("new_text", text).unwrap();
 }
@@ -694,11 +695,7 @@ pub fn image_translate() {
     TRANSLATE_SOURCE.not_selected();
     let app_handle = APP.get().unwrap();
     let state: tauri::State<StringWrapper> = app_handle.state();
-    state
-        .0
-        .lock()
-        .unwrap()
-        .replace_range(.., "[IMAGE_TRANSLATE]");
+    *state.0.lock().unwrap() = Some("[IMAGE_TRANSLATE]".into());
     // In test mode the window stays on the secondary monitor, wherever the region was
     let region = crate::screenshot::take_region().filter(|_| !TEST_MODE.load(Ordering::Relaxed));
     let window = translate_window(region, true);
