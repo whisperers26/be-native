@@ -2,7 +2,7 @@ use std::fs;
 
 use crate::config::get;
 use crate::config::set;
-use crate::placement::{beside, between, inset, inside, Rect};
+use crate::placement::{beside, between, inset, inside, restored_position, Rect};
 use crate::replace::{put_in_place, Source};
 use crate::StringWrapper;
 use crate::APP;
@@ -431,19 +431,27 @@ fn translate_window(region: Option<Rect>, waiting: bool) -> Window {
                 .unwrap();
         }
         _ => {
-            let position_x = match get("translate_window_position_x") {
-                Some(v) => v.as_i64().unwrap(),
-                None => 0,
-            };
-            let position_y = match get("translate_window_position_y") {
-                Some(v) => v.as_i64().unwrap(),
-                None => 0,
-            };
+            let saved_x = get("translate_window_position_x").and_then(|v| v.as_i64());
+            let saved_y = get("translate_window_position_y").and_then(|v| v.as_i64());
+            let saved = saved_x.zip(saved_y).filter(|_| !test_mode());
+            let restored = saved.and_then(|point| {
+                window.available_monitors().ok()?.iter().find_map(|m| {
+                    restored_position(point, (width, height), usable_area(m), m.scale_factor())
+                })
+            });
+            // The saved display may have been unplugged. Keep even the small waiting
+            // indicator visible before the WebView gets a chance to resize the popup.
+            let (x, y) = restored.unwrap_or_else(|| {
+                inside(
+                    mouse_position.x,
+                    mouse_position.y,
+                    (width as f64 * dpi) as i32,
+                    (height as f64 * dpi) as i32,
+                    translate_area(&monitor),
+                )
+            });
             window
-                .set_position(tauri::PhysicalPosition::new(
-                    (position_x as f64) * dpi,
-                    (position_y as f64) * dpi,
-                ))
+                .set_position(tauri::PhysicalPosition::new(x, y))
                 .unwrap();
         }
     }

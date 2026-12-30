@@ -51,6 +51,22 @@ pub fn inside(x: i32, y: i32, width: i32, height: i32, bounds: Rect) -> (i32, i3
     )
 }
 
+// The saved corner is in logical pixels of the monitor the window was on. Only use it
+// if it lands on this monitor, and keep the window reachable after a resolution change.
+pub fn restored_position(
+    saved: (i64, i64),
+    size: (i64, i64),
+    area: Rect,
+    scale: f64,
+) -> Option<(i32, i32)> {
+    let pixels = |value: i64| (value as f64 * scale).round() as i32;
+    let (x, y) = (pixels(saved.0), pixels(saved.1));
+    if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
+        return None;
+    }
+    Some(inside(x, y, pixels(size.0), pixels(size.1), area))
+}
+
 // The rectangle part of the way from `from` to `to`: `from` at 0, `to` at 1. The way is fast at
 // first and slows down towards `to`.
 pub fn between(from: Rect, to: Rect, part: f64) -> Rect {
@@ -136,6 +152,20 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn remembered_position_uses_the_saved_displays_scale_and_requires_a_visible_monitor() {
+        let primary = rect(0, 0, 1920, 1080);
+        let left = rect(-1920, 0, 1920, 1080);
+        let position = |area, scale| restored_position((-600, 100), (420, 240), area, scale);
+        assert_eq!(position(primary, 1.0), None);
+        assert_eq!(position(left, 1.5), Some((-900, 150)));
+        assert_eq!(restored_position((0, 0), (420, 240), left, 1.5), None);
+        assert_eq!(
+            restored_position((1900, 1050), (420, 240), primary, 1.0),
+            Some((1500, 840))
+        );
     }
 
     #[test]
