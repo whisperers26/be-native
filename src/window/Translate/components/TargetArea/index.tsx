@@ -146,8 +146,13 @@ export default function TargetArea(props: TargetAreaProps) {
     useEffect(() => {
         setResult('');
         setError('');
+        if (sourceText.trim() === '') {
+            // Manual input has no new translation id to supersede the previous selection's.
+            delete translateID[index];
+            setIsLoading(false);
+            return;
+        }
         if (
-            sourceText.trim() !== '' &&
             sourceLanguage &&
             targetLanguage &&
             autoCopy !== null &&

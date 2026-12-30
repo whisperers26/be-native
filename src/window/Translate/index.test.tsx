@@ -16,6 +16,30 @@ vi.hoisted(() => {
 import Translate from './index';
 
 describe('Translate window', () => {
+    it('does not restore a late result after switching to manual input', async () => {
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => 'first');
+        const { fetchMock } = await import('../../test/http');
+        let finish!: () => void;
+        fetchMock.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finish = () => resolve({ ok: true, status: 200, data: [[['Stale', 'first']], null, 'en'] } as never);
+                })
+        );
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        await act(async () => fakeTauri.emit('new_text', null));
+        await act(async () => finish());
+        expect(screen.queryByText('Stale')).not.toBeInTheDocument();
+    });
+
     it('offers manual input after a missed selection without reusing the old result', async () => {
         fakeTauri.command('test_mode', () => true);
         fakeTauri.command('get_text', () => 'first');
