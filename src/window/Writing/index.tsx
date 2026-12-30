@@ -7,7 +7,7 @@ import { AiFillCloseCircle } from 'react-icons/ai';
 import { BsPinFill } from 'react-icons/bs';
 import { LuCornerDownLeft, LuPalette, LuPenLine } from 'react-icons/lu';
 import { useTranslation } from 'react-i18next';
-import { error as logError } from 'tauri-plugin-log-api';
+import { error as logError, warn } from 'tauri-plugin-log-api';
 
 import Grow, { GROW_MS } from './Grow';
 import ResultCard from './ResultCard';
@@ -162,17 +162,25 @@ export default function Writing() {
     const laidOut = services !== null;
     useEffect(() => {
         const content = contentRef.current;
-        if (!laidOut || content === null) return;
+        if (!laidOut || version === 0 || content === null) return;
+        let active = true;
         let asking = false;
         let again = false;
         let asked = -1;
         let shown = false;
+        const reveal = () => {
+            if (!active || shown) return;
+            shown = true;
+            void showWindow().then(focusWindow);
+        };
         const fit = async () => {
             if (asking) {
                 again = true;
                 return;
             }
-            if (content.offsetHeight === 0) return;
+            // Some hidden webviews only report their layout once shown. Keep the initial size
+            // until the observer can measure the content.
+            if (content.offsetHeight === 0) return reveal();
             const wanted = BAR_HEIGHT + content.offsetHeight + BOTTOM_PADDING;
             const tallest = Math.round((window.screen?.availHeight || 1000) * TALLEST);
             const height = Math.min(wanted, tallest);
@@ -183,16 +191,14 @@ export default function Writing() {
                 lastFit.current = performance.now();
                 try {
                     await invoke('fit_writing_window', { height });
+                } catch (error) {
+                    void warn(`Writing: could not fit the window: ${error}`);
                 } finally {
                     asking = false;
                 }
             }
-            if (!shown) {
-                // Not before it has its height: a window seen at the size Rust opened it with would jump.
-                shown = true;
-                void showWindow().then(focusWindow);
-            }
-            if (again) {
+            reveal();
+            if (active && again) {
                 again = false;
                 void fit();
             }
@@ -200,8 +206,11 @@ export default function Writing() {
         const observer = new ResizeObserver(() => void fit());
         observer.observe(content);
         void fit();
-        return () => observer.disconnect();
-    }, [laidOut]);
+        return () => {
+            active = false;
+            observer.disconnect();
+        };
+    }, [laidOut, version]);
     // A window as tall as it may be scrolls to the boxes that were just added, once they have their height.
     const boxCount = moreSpecs.length;
     useEffect(() => {

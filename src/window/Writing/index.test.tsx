@@ -31,6 +31,37 @@ function open(text = 'me and him goes') {
 }
 
 describe('Writing window', () => {
+    it('shows and focuses Writing again on a second selection of the same height', async () => {
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
+        httpMock.queue(answer('First rewrite'), answer('Next rewrite'));
+        open('first');
+        await screen.findByText('First rewrite');
+        fakeTauri.emit('new_writing_text', 'second');
+        await screen.findByText('Next rewrite');
+
+        const actions = fakeTauri.calls
+            .map(({ cmd }) => cmd)
+            .filter((cmd) => ['show_window', 'focus_window'].includes(cmd));
+        expect(actions).toEqual(['show_window', 'focus_window', 'show_window', 'focus_window']);
+    });
+
+    it('shows a window even if the hidden webview has no initial measurement', async () => {
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(0);
+        httpMock.queue(answer('Ready'));
+        open();
+        await screen.findByText('Ready');
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+    });
+
+    it('keeps the initial window size if the first resize fails', async () => {
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
+        fakeTauri.command('fit_writing_window', () => Promise.reject('monitor unavailable'));
+        httpMock.queue(answer('Ready'));
+        open();
+        await screen.findByText('Ready');
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+    });
+
     it('keeps the new selection when an older startup read finishes late', async () => {
         let finish!: (value: string) => void;
         fakeTauri.command('get_writing_text', () => new Promise<string>((resolve) => (finish = resolve)));
