@@ -27,7 +27,8 @@ mod windows_impl {
     };
     use windows::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation8, IUIAutomation2, IUIAutomationTextPattern, UIA_TextPatternId,
+        CUIAutomation8, IUIAutomation2, IUIAutomationTextPattern, UIA_DocumentControlTypeId,
+        UIA_EditControlTypeId, UIA_TextPatternId, UIA_WindowControlTypeId,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -133,6 +134,23 @@ mod windows_impl {
         result
     }
 
+    // A link or other focused child in a web view may have no TextPattern of its own. Look up
+    // its parents, never its siblings. Stop at the first pattern even for an empty selection.
+    fn text_pattern<E, P>(
+        focused: E,
+        pattern: impl Fn(&E) -> Option<P>,
+        parent: impl Fn(&E) -> Option<E>,
+    ) -> Option<P> {
+        let mut node = focused;
+        for _ in 0..12 {
+            if let Some(found) = pattern(&node) {
+                return Some(found);
+            }
+            node = parent(&node)?;
+        }
+        None
+    }
+
     fn automation_selection() -> Result<String, Box<dyn Error>> {
         let automation: IUIAutomation2 =
             unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_ALL) }?;
@@ -142,8 +160,26 @@ mod windows_impl {
             automation.SetTransactionTimeout(400)?;
         }
         let element = unsafe { automation.GetFocusedElement() }?;
-        let pattern: IUIAutomationTextPattern =
-            unsafe { element.GetCurrentPatternAs(UIA_TextPatternId) }?;
+        let walker = unsafe { automation.RawViewWalker() }?;
+        let pattern: IUIAutomationTextPattern = text_pattern(
+            element,
+            |node| unsafe { node.GetCurrentPatternAs(UIA_TextPatternId) }.ok(),
+            |node| {
+                // A different control or an outer page can have an unrelated selection.
+                let kind = unsafe { node.CurrentControlType() }.ok()?;
+                if [
+                    UIA_EditControlTypeId,
+                    UIA_DocumentControlTypeId,
+                    UIA_WindowControlTypeId,
+                ]
+                .contains(&kind)
+                {
+                    return None;
+                }
+                unsafe { walker.GetParentElement(node) }.ok()
+            },
+        )
+        .ok_or("no accessible text control")?;
         let ranges = unsafe { pattern.GetSelection() }?;
         let mut text = String::new();
         for i in 0..unsafe { ranges.Length() }? {
@@ -283,6 +319,34 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::cell::Cell;
+
+        #[test]
+        fn a_focused_child_can_expose_its_selection_on_the_enclosing_document() {
+            let result = capture(
+                || true,
+                || true,
+                || {
+                    let text = text_pattern(
+                        "link",
+                        |node| (*node == "document").then_some("selected words"),
+                        |node| match *node {
+                            "link" => Some("paragraph"),
+                            "paragraph" => Some("document"),
+                            _ => None,
+                        },
+                    );
+                    Ok(text.unwrap_or_default().into())
+                },
+                || Ok(String::new()),
+            );
+            assert_eq!(result.as_deref(), Some("selected words"));
+        }
+
+        #[test]
+        fn an_empty_edit_does_not_take_a_selection_from_an_outer_document() {
+            let text = text_pattern("edit", |_| Some(""), |_| panic!("stay in the edit"));
+            assert_eq!(text, Some(""));
+        }
 
         #[test]
         fn copy_waits_for_typing_and_modifiers_but_not_unrelated_virtual_keys() {
