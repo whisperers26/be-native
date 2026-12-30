@@ -15,6 +15,29 @@ vi.hoisted(() => {
 import Translate from './index';
 
 describe('Translate window', () => {
+    it('shows a reused popup before focusing it and leaves background translation hidden', async () => {
+        fakeTauri.store.set('translate_service_list', []);
+        fakeTauri.command('get_text', () => 'first');
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByDisplayValue('first');
+        const actions = () =>
+            fakeTauri.calls.map(({ cmd }) => cmd).filter((cmd) => ['show_window', 'focus_window'].includes(cmd));
+        await act(async () => fakeTauri.emit('new_text', 'second'));
+        await screen.findByDisplayValue('second');
+        expect(actions()).toEqual(['show_window', 'focus_window', 'show_window', 'focus_window']);
+
+        await act(async () => fakeTauri.emit('translate_hide_window_changed', true));
+        await act(async () => fakeTauri.emit('new_text', 'third'));
+        await screen.findByDisplayValue('third');
+        expect(actions()).toHaveLength(4);
+    });
+
     it('renders the source box and a card per default translate service', async () => {
         // The window detects the language of its (empty) text on open; keep that off the network.
         fakeTauri.store.set('translate_detect_engine', 'local');

@@ -86,20 +86,16 @@ export default function SourceArea(props: SourceAreaProps) {
         text = text.trim();
         // Busy until the text is ready for the cards, or it is clear that none is coming.
         setSourceBusy(text === '[IMAGE_TRANSLATE]' ? 'image' : 'text');
-        if (hideWindow) {
-            appWindow.hide();
+        if (hideWindow && text !== '[INPUT_TRANSLATE]') {
+            void appWindow.hide();
         } else {
-            showWindow();
-            focusWindow();
+            void showWindow().then(focusWindow);
             setWindowShowing(true);
         }
         // 清空检测语言
         setDetectLanguage('');
         if (text === '[INPUT_TRANSLATE]') {
             setWindowType('[INPUT_TRANSLATE]');
-            showWindow();
-            focusWindow();
-            setWindowShowing(true);
             // @ts-expect-error known bug (known-issues.md): the setter ignores the second argument
             setSourceText('', true);
             setSourceBusy(null);
@@ -279,7 +275,6 @@ export default function SourceArea(props: SourceAreaProps) {
         const unlisten = listen<string>('new_text', (event) => {
             if (!active) return;
             receivedEvent = true;
-            focusWindow();
             void onText.current(event.payload);
         });
         // Subscribe before reading so an event during startup can supersede the pending read.
