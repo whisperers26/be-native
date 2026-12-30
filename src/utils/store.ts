@@ -1,6 +1,7 @@
 import { Store } from 'tauri-plugin-store-api';
 import { appConfigDir, join } from '@tauri-apps/api/path';
 import { watch } from 'tauri-plugin-fs-watch-api';
+import { warn } from 'tauri-plugin-log-api';
 import { invoke } from '@tauri-apps/api';
 
 // @ts-expect-error placeholder without a path: Store requires one, and initStore() replaces this instance
@@ -39,9 +40,13 @@ export async function initStore() {
     const appConfigPath = await join(appConfigDirPath, 'config.json');
     store = new Store(appConfigPath);
     await fillCache();
-    const _ = await watch(appConfigPath, async () => {
+    // All settings are available. A failed or delayed watcher must not block the first render
+    // of a window that starts hidden and relies on React to show it.
+    void watch(appConfigPath, async () => {
         await store.load();
         await fillCache();
         await invoke('reload_store');
+    }).catch((error) => {
+        void warn(`Could not watch settings: ${error}`);
     });
 }
