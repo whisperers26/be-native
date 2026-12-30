@@ -36,11 +36,11 @@
 
 | Command | Arguments | Returns | Does |
 | --- | --- | --- | --- |
-| `get_text` | — | string | The text waiting for the translate window |
+| `get_text` | — | string or null | The initial Translate request. A null opens manual input after an unsuccessful selection read |
 | `reload_store` | — | — | Reloads `config.json` into Rust's cache, then matches the waiting Claude Code and Codex sessions to it |
 | `screenshot` | `x`, `y` | — | Captures the monitor at that position to `pot_screenshot.png` |
 | `cursor_position` | — | `{ x, y, monitor: { x, y } }` | The cursor's physical position and the origin of the monitor under it; an error if either is unknown |
-| `show_window`, `focus_window` | — | — | Show or focus the calling window; in test mode, show it without activating it and do not focus it |
+| `show_window`, `focus_window` | — | — | Show the calling window, restoring minimized Translate and Writing windows, or focus it. Test mode shows windows without activating them and ignores focus requests |
 | `translate_window_waiting` | — | boolean | Whether the Translate window was opened at its waiting size (below) and has not asked for its size yet |
 | `translate_window_origin` | `width`, `height` | `[x, y]` | Where the Translate window's top left corner is now, seen from the corner it would have after `fit_translate_window` with this size, in logical pixels |
 | `translate_window_opened` | — | — | Give the Translate window the shadow it waits without |
@@ -52,7 +52,7 @@
 | `system_ocr` | `lang` | string | OS OCR of `pot_screenshot_cut.png`; the text has one line per line read |
 | `system_tts` | `text`, `lang` | number[] | Speaks `text` with the installed voice for `lang` (a BCP-47 tag) and returns the audio: WAV on Windows and Linux, AIFF on macOS. An error when the OS has no voice for the language, or on Linux no `espeak-ng` |
 | `lang_detect` | `text` | string | Offline language detection; an app language code, `en` if unsure |
-| `get_writing_text` | — | string | The text waiting for the writing window |
+| `get_writing_text` | — | string or null | The initial Writing request. A null opens manual input after an unsuccessful selection read |
 | `fit_writing_window` | `height` | — | Give the calling (Writing) window this height, in logical pixels, at once. Its top left corner stays, unless the window would reach below its monitor's work area: then it moves up as far as that takes (`placement::inside`) |
 | `writing_replace` | `text` | — | `replace::put_in_place` with the Writing window's source: hide the Writing window, give the focus back to the window the selection was in (Windows; elsewhere hiding does), put `text` on the clipboard, send the paste shortcut (`enigo` on Windows, `osascript` on macOS, `xdotool` on Linux), put back the text or image the clipboard held, and close the window. The text is only copied, and a notification says so, when there is no selection to paste over (a text from `/writing`), when that window is gone or does not get the focus back, or when the shortcut cannot be sent. A second call while one is under way does nothing, and the clipboard monitor does not read the clipboard meanwhile. In test mode it only closes the window |
 | `translate_replace` | `text` | — | The same as `writing_replace`, for the Translate window, with its own source. Only selection translation has a selection; a text typed, recognized, from the clipboard monitor or from the HTTP API is copied |
@@ -73,9 +73,11 @@ To add a command, write a `#[tauri::command]` function in the module it belongs 
 
 ## Windows
 
-`build_window(label, title)` creates a hidden, frameless, transparent window (on macOS, with an overlay title bar) that loads `index.html` on the monitor under the mouse, or focuses the window if it already exists. The frontend shows the window when it is ready, through `show_window` and `focus_window`. In test mode ([testing.md](testing.md#test-mode)) the window goes to the centre of the secondary monitor instead, and is neither focused nor activated. Sizes: Config 800×600; Translate from `translate_window_width` and `translate_window_height` (350×420) when `translate_remember_window_size` is on, otherwise 420×240 until the window fits itself to its content ([frontend.md](frontend.md#translate-window)); a window opened for a text or a screenshot starts 88×88 and without a shadow instead, to wait in as a progress indicator, until it has opened (`translate_window_opened`); the window stays 12 px off the edges of the monitor's work area when the `smart` position places it and when it fits itself; placed by `translate_window_position` (below) and sized after it is placed; Writing 460×120 beside the cursor (`placement::beside` with the cursor as anchor), until the window gives itself the height of what it shows ([frontend.md](frontend.md#writing-window)); Recognize from `recognize_window_width` and `recognize_window_height` (800×400); Silent Recognize is never shown; Updater 600×400; Screenshot full screen.
+`build_window(label, title)` creates a hidden, frameless, transparent window (on macOS, with an overlay title bar) that loads `index.html` on the monitor under the mouse, or reuses an existing window. Most reused windows take focus immediately. Translate and Writing handle each new request before showing the window with `show_window` and then calling `focus_window`. In test mode ([testing.md](testing.md#test-mode)) the window goes to the centre of the secondary monitor instead, and is neither focused nor activated. Sizes: Config 800×600; Translate from `translate_window_width` and `translate_window_height` (350×420) when `translate_remember_window_size` is on, otherwise 420×240 until the window fits itself to its content ([frontend.md](frontend.md#translate-window)); a window opened for a text or a screenshot starts 88×88 and without a shadow instead, to wait in as a progress indicator, until it has opened (`translate_window_opened`); the window stays 12 px off the edges of the monitor's work area when the `smart` position places it and when it fits itself; placed by `translate_window_position` (below) and sized after it is placed; Writing 460×120 beside the cursor (`placement::beside` with the cursor as anchor), until the window gives itself the height of what it shows ([frontend.md](frontend.md#writing-window)); Recognize from `recognize_window_width` and `recognize_window_height` (800×400); Silent Recognize is never shown; Updater 600×400; Screenshot full screen.
 
 The `smart` position puts the Translate window beside what the text came from: the region of a screenshot translation (`cut_image` records it, `image_translate` takes it), otherwise the cursor. `placement::beside` picks the corner: right of the anchor, else left, below or above, the first side with room inside the monitor's work area (the whole monitor off Windows); if no side has room, where the window covers the least of the anchor, and over the middle of an anchor it cannot get out of. It is arithmetic on numbers the app already has, so it costs no extra call or window move. Input translation centres the window, as with `mouse`.
+
+For `pre_state`, Translate tries the saved logical position at each connected display’s scale and keeps the window within the matching work area. If the display has gone away or test mode is active, it uses the placement point on the current display. A missing monitor during initial sizing leaves Translate and Writing at their initial position.
 
 On Windows the Screenshot window is subclassed (`suppress_title_bar`) so that the system never paints its non-client area. Without that, activating the window paints an old-style title bar across the top of the screen, which shows whenever the WebView has not drawn over it yet.
 
@@ -87,8 +89,8 @@ On Windows every window except Screenshot is subclassed by `drag_guard.rs` for t
 
 | Event | Direction | Payload |
 | --- | --- | --- |
-| `new_text` | Rust → translate window | The text, `[INPUT_TRANSLATE]` or `[IMAGE_TRANSLATE]` |
-| `new_writing_text` | Rust → writing window | The text to improve |
+| `new_text` | Rust → translate window | The text, `[INPUT_TRANSLATE]`, `[IMAGE_TRANSLATE]` or null for an unreadable Windows selection |
+| `new_writing_text` | Rust → writing window | The text to improve or null for an unreadable Windows selection |
 | `new_image` | Rust → recognize or silent_recognize window | `""`; the window re-reads the image |
 | `translate_auto_copy_changed` | Rust → all windows | The auto-copy mode, when changed from the tray |
 | `agent_cli_stream` | Rust → the window that called `agent_cli_run` | `{ id, text }`: the answer so far |
@@ -96,13 +98,15 @@ On Windows every window except Screenshot is subclassed by `drag_guard.rs` for t
 
 ## Hotkeys
 
-The settings `hotkey_selection_translate`, `hotkey_input_translate`, `hotkey_ocr_recognize`, `hotkey_ocr_translate`, `hotkey_ocr_copy` and `hotkey_selection_writing` are empty by default, so there are no shortcuts until the user sets them. They are registered at launch; if one fails, the ones after it are skipped.
+The settings `hotkey_selection_translate`, `hotkey_input_translate`, `hotkey_ocr_recognize`, `hotkey_ocr_translate`, `hotkey_ocr_copy` and `hotkey_selection_writing` are empty by default, so there are no shortcuts until the user sets them. Startup tries each binding independently, logs each conflict and reports the failures together.
 
-Both selection hotkeys use `selected_text::read`. Outside Windows this calls `selection::get_text`. On Windows a worker waits up to 1.5 s for key release so Ctrl+C cannot mix with a held Alt. It asks UI Automation for the selection and falls back to Ctrl+C. A newer shortcut or a change of foreground window cancels delivery.
+Both selection hotkeys use `selected_text::read`. Outside Windows this calls `selection::get_text`. On Windows a worker waits up to 1.5 s for the user to release the shortcut and typing keys. UI Automation can still read text with keys held. Its entire read has a 500 ms budget, with at most one busy provider. For focused children of web views, it looks for the nearest text pattern up to the enclosing edit, document or window. A short gap in activation may resolve to the same source. A different foreground window or a newer selection request cancels delivery.
 
-The copy fallback waits up to 800 ms for readable text at a new clipboard sequence number. It checks the sequence again while restoring the previous text or image. Copy and replacement share `CLIPBOARD_USE` with the clipboard monitor, which skips temporary contents. On failed capture, translation clears the pending startup text and shows a notification without opening or refocusing the window.
+The Ctrl+C fallback requires released keys and the original foreground window. Its 2.2 s budget includes waiting for the clipboard lock, retrying a busy backup for up to 300 ms and polling for up to 800 ms for readable text at a new sequence number. An expired request cannot send a delayed Ctrl+C. An already issued copy still checks the sequence before restoring previous text or an image. Copy and replacement share `CLIPBOARD_USE` with the clipboard monitor, which skips temporary contents.
 
-The writing hotkey (`writing::selection_writing`) reads the selection as selection translation does. With nothing selected it shows a notification and opens no window. The tray has no entry for it: opening the tray menu takes the focus, and the selection with it.
+On Windows an unreadable selection or a missing initial foreground window opens the requested popup with a null payload and clears the replacement target. Manually entered results are copy-only. An intentionally hidden Translate window and unsuccessful reads on other platforms use a notification. The tray has no entry for selection writing because opening the menu takes the focus.
+
+When diagnosing a missed press, look for `Selection: translate requested` or `Selection: writing requested` and the numbered outcome with elapsed time. The selection reader logs capture, fallback and cancellation reasons without the selected text.
 
 ## Tray
 

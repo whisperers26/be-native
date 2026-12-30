@@ -1,5 +1,6 @@
 import { NextUIProvider } from '@nextui-org/react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { appWindow } from '@tauri-apps/api/window';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeTauri } from '../../test/fake-tauri';
 import { httpMock } from '../../test/http';
@@ -31,6 +32,107 @@ function open(text = 'me and him goes') {
 }
 
 describe('Writing window', () => {
+    it('offers manual input when the selection is unavailable and waits for Enter', async () => {
+        fakeTauri.command('get_writing_text', () => null);
+        httpMock.queue(answer('Rewritten'));
+        render(
+            <NextUIProvider>
+                <Writing />
+            </NextUIProvider>
+        );
+        const input = await screen.findByPlaceholderText(/could not read the selection/i);
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+        fireEvent.change(input, { target: { value: 'my text' } });
+        fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+        expect(httpMock.calls).toHaveLength(0);
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await screen.findByText('Rewritten');
+        expect(messages()).toEqual(['\nmy text']);
+        await act(async () => fakeTauri.emit('new_writing_text', null));
+        expect(screen.queryByText('Rewritten')).not.toBeInTheDocument();
+        expect(screen.getByPlaceholderText(/could not read the selection/i)).toHaveValue('');
+        expect(messages()).toHaveLength(1);
+    });
+
+    it('cancels the previous blur on a new selection even before focus returns', async () => {
+        const close = vi.spyOn(appWindow, 'close');
+        vi.spyOn(appWindow, 'isFocused').mockResolvedValue(false);
+        httpMock.queue(answer('First'), answer('Next'));
+        open();
+        await screen.findByText('First');
+        vi.useFakeTimers();
+        await act(async () => {
+            fakeTauri.emit('tauri://blur', null);
+            fakeTauri.emit('new_writing_text', 'next');
+            await vi.advanceTimersByTimeAsync(150);
+        });
+        expect(close).not.toHaveBeenCalled();
+
+        fakeTauri.emit('tauri://blur', null);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(close).toHaveBeenCalledOnce();
+    });
+
+    it('checks real focus before closing on a delayed blur', async () => {
+        const close = vi.spyOn(appWindow, 'close');
+        vi.spyOn(appWindow, 'isFocused').mockResolvedValue(true);
+        httpMock.queue(answer('Ready'));
+        open();
+        await screen.findByText('Ready');
+        vi.useFakeTimers();
+        fakeTauri.emit('tauri://blur', null);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(close).not.toHaveBeenCalled();
+    });
+
+    it('shows and focuses Writing again on a second selection of the same height', async () => {
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
+        httpMock.queue(answer('First rewrite'), answer('Next rewrite'));
+        open('first');
+        await screen.findByText('First rewrite');
+        fakeTauri.emit('new_writing_text', 'second');
+        await screen.findByText('Next rewrite');
+
+        const actions = fakeTauri.calls
+            .map(({ cmd }) => cmd)
+            .filter((cmd) => ['show_window', 'focus_window'].includes(cmd));
+        expect(actions).toEqual(['show_window', 'focus_window', 'show_window', 'focus_window']);
+    });
+
+    it('shows a window even if the hidden webview has no initial measurement', async () => {
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(0);
+        httpMock.queue(answer('Ready'));
+        open();
+        await screen.findByText('Ready');
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+    });
+
+    it('keeps the initial window size if the first resize fails', async () => {
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
+        fakeTauri.command('fit_writing_window', () => Promise.reject('monitor unavailable'));
+        httpMock.queue(answer('Ready'));
+        open();
+        await screen.findByText('Ready');
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+    });
+
+    it('keeps the new selection when an older startup read finishes late', async () => {
+        let finish!: (value: string) => void;
+        fakeTauri.command('get_writing_text', () => new Promise<string>((resolve) => (finish = resolve)));
+        httpMock.queue(answer('Current rewrite'), answer('Stale rewrite'));
+        render(
+            <NextUIProvider>
+                <Writing />
+            </NextUIProvider>
+        );
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        fakeTauri.emit('new_writing_text', 'current');
+        await screen.findByText('Current rewrite');
+        await act(async () => finish('old'));
+        expect(messages()).toEqual(['\ncurrent']);
+        expect(screen.getByText('Current rewrite')).toBeInTheDocument();
+    });
+
     it('shows the default improvement of the free service, and the two buttons', async () => {
         httpMock.queue(answer('He and I go.'));
 

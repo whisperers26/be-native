@@ -1,4 +1,6 @@
 import { NextUIProvider } from '@nextui-org/react';
+import { exists, readDir, readTextFile } from '@tauri-apps/api/fs';
+import { appWindow, currentMonitor } from '@tauri-apps/api/window';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,7 +16,154 @@ vi.hoisted(() => {
 
 import Translate from './index';
 
+vi.mock('@tauri-apps/api/fs', async (importOriginal) => {
+    const api = await importOriginal<typeof import('@tauri-apps/api/fs')>();
+    return {
+        ...api,
+        exists: vi.fn(api.exists),
+        readDir: vi.fn(api.readDir),
+        readTextFile: vi.fn(api.readTextFile),
+    };
+});
+vi.mock('@tauri-apps/api/window', async (importOriginal) => {
+    const api = await importOriginal<typeof import('@tauri-apps/api/window')>();
+    return { ...api, currentMonitor: vi.fn(api.currentMonitor) };
+});
+
 describe('Translate window', () => {
+    it('opens with a usable service when a configured plugin is gone', async () => {
+        const configured = ['plugin_missing@abc', 'google'];
+        fakeTauri.store.set('translate_service_list', configured);
+        fakeTauri.store.set('collection_service_list', ['plugin_missing@def']);
+        fakeTauri.command('get_text', () => 'first');
+        httpMock.queue({ data: [[['一', 'first']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByText('一');
+        expect(await screen.findByText('Plugin unavailable')).toBeInTheDocument();
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+        expect(fakeTauri.store.get('translate_service_list')).toEqual(configured);
+    });
+
+    it('still shows a selection when an unrelated plugin manifest is broken', async () => {
+        fakeTauri.store.set('translate_service_list', []);
+        fakeTauri.command('get_text', () => 'selected text');
+        vi.mocked(exists).mockResolvedValueOnce(true);
+        vi.mocked(readDir).mockResolvedValueOnce([{ name: 'broken', path: 'plugins/translate/broken' }]);
+        vi.mocked(readTextFile).mockResolvedValueOnce('{');
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByDisplayValue('selected text');
+        expect(fakeTauri.calls.some(({ cmd }) => cmd === 'show_window')).toBe(true);
+    });
+
+    it('does not restore a late result after switching to manual input', async () => {
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => 'first');
+        const { fetchMock } = await import('../../test/http');
+        let finish!: () => void;
+        fetchMock.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finish = () => resolve({ ok: true, status: 200, data: [[['Stale', 'first']], null, 'en'] } as never);
+                })
+        );
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        await act(async () => fakeTauri.emit('new_text', null));
+        await act(async () => finish());
+        expect(screen.queryByText('Stale')).not.toBeInTheDocument();
+    });
+
+    it('offers manual input after a missed selection without reusing the old result', async () => {
+        fakeTauri.command('test_mode', () => true);
+        fakeTauri.command('get_text', () => 'first');
+        fakeTauri.store.set('hide_source', true);
+        httpMock.queue({ data: [[['一', 'first']], null, 'en'] }, { data: [[['二', 'second']], null, 'en'] });
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByText('一');
+        await act(async () => fakeTauri.emit('new_text', null));
+        const input = screen.getByPlaceholderText(/could not read the selection/i);
+        expect(input).toHaveValue('');
+        expect(input.closest('.hidden')).toBeNull();
+        expect(screen.queryByText('一')).not.toBeInTheDocument();
+        expect(httpMock.calls).toHaveLength(1);
+        fireEvent.change(input, { target: { value: 'second' } });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await screen.findByText('二');
+        expect(httpMock.calls.map((call) => call.options?.query)).toMatchObject([{ q: 'first' }, { q: 'second' }]);
+    });
+
+    it('closes only on a blur that has not been superseded by new text', async () => {
+        const close = vi.spyOn(appWindow, 'close');
+        vi.spyOn(appWindow, 'isFocused').mockResolvedValue(false);
+        fakeTauri.store.set('translate_service_list', []);
+        fakeTauri.command('get_text', () => 'first');
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByDisplayValue('first');
+        vi.useFakeTimers();
+        await act(async () => {
+            fakeTauri.emit('tauri://blur', null);
+            fakeTauri.emit('new_text', 'next');
+            await vi.advanceTimersByTimeAsync(150);
+        });
+        expect(close).not.toHaveBeenCalled();
+        fakeTauri.emit('tauri://blur', null);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(close).toHaveBeenCalledOnce();
+    });
+
+    it('shows a reused popup before focusing it and leaves background translation hidden', async () => {
+        fakeTauri.store.set('translate_service_list', []);
+        fakeTauri.command('get_text', () => 'first');
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByDisplayValue('first');
+        const actions = () =>
+            fakeTauri.calls.map(({ cmd }) => cmd).filter((cmd) => ['show_window', 'focus_window'].includes(cmd));
+        await act(async () => fakeTauri.emit('new_text', 'second'));
+        await screen.findByDisplayValue('second');
+        expect(actions()).toEqual(['show_window', 'focus_window', 'show_window', 'focus_window']);
+
+        await act(async () => fakeTauri.emit('translate_hide_window_changed', true));
+        await act(async () => fakeTauri.emit('new_text', 'third'));
+        await screen.findByDisplayValue('third');
+        expect(actions()).toHaveLength(4);
+    });
+
     it('renders the source box and a card per default translate service', async () => {
         // The window detects the language of its (empty) text on open; keep that off the network.
         fakeTauri.store.set('translate_detect_engine', 'local');
@@ -50,6 +199,25 @@ describe('Translate window', () => {
         expect(screen.queryByText('Bing')).not.toBeInTheDocument();
         expect(fakeTauri.store.get('translate_service_list')).toEqual(['deepl', 'bing']);
         expect(fakeTauri.unhandled).toEqual([]);
+    });
+
+    it('preserves the last position if the display disappears during a move', async () => {
+        fakeTauri.store.set('translate_window_position', 'pre_state');
+        fakeTauri.store.set('translate_window_position_x', 500);
+        fakeTauri.store.set('translate_service_list', []);
+        fakeTauri.command('get_text', () => 'visible');
+        vi.mocked(currentMonitor).mockResolvedValueOnce(null);
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByDisplayValue('visible');
+        fakeTauri.emit('tauri://move', null);
+        await vi.waitFor(() => expect(currentMonitor).toHaveBeenCalled());
+        expect(fakeTauri.store.get('translate_window_position_x')).toBe(500);
     });
 
     it('does not save the window size or position in test mode', async () => {
@@ -243,9 +411,11 @@ describe('Translate window', () => {
         httpMock.queue({ data: { lan: 'en' } }, { data: [[['你好世界', 'hello world']], null, 'en'] });
 
         render(
-            <NextUIProvider>
-                <Translate />
-            </NextUIProvider>
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
         );
 
         expect(await screen.findByText('English')).toBeInTheDocument();

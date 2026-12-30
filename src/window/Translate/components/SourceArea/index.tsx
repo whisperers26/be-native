@@ -5,7 +5,6 @@ import { writeText } from '@tauri-apps/api/clipboard';
 import { HiOutlineVolumeUp } from 'react-icons/hi';
 import { appWindow } from '@tauri-apps/api/window';
 import toast, { Toaster } from 'react-hot-toast';
-import { listen } from '@tauri-apps/api/event';
 import { MdContentCopy } from 'react-icons/md';
 import { MdSmartButton } from 'react-icons/md';
 import { useTranslation } from 'react-i18next';
@@ -21,7 +20,7 @@ import * as builtinTtsServices from '../../../../services/tts';
 import { mergeLines } from '../../../../utils/merge_lines';
 import { detectLanguage as detect } from '../../../../utils/lang_detect';
 import { store } from '../../../../utils/store';
-import { focusWindow, showWindow } from '../../../../utils/window';
+import { focusWindow, listenForText, showWindow } from '../../../../utils/window';
 import { sourceBusyAtom, windowShowingAtom } from '../../progress';
 import { info } from 'tauri-plugin-log-api';
 import { debug } from 'tauri-plugin-log-api';
@@ -65,6 +64,7 @@ export default function SourceArea(props: SourceAreaProps) {
     const [rememberWindowSize] = useConfig('translate_remember_window_size', false);
     const [ttsPluginInfo, setTtsPluginInfo] = useState<PluginInfo>();
     const [windowType, setWindowType] = useState('[SELECTION_TRANSLATE]');
+    const [selectionMissing, setSelectionMissing] = useState(false);
     const toastStyle = useToastStyle();
     const { t } = useTranslation();
     // The textarea is always rendered, so the ref is set before any effect or handler runs.
@@ -75,7 +75,7 @@ export default function SourceArea(props: SourceAreaProps) {
     // handleNewText and handleSpeak run after the settings have been read, so they take values from useConfig (null
     // until then) with `!`. handleSpeak takes ttsPluginInfo the same way, but it never arrives for an uninstalled
     // plugin (known-issues.md).
-    const handleNewText = async (text: string) => {
+    const handleNewText = async (value: string | null) => {
         const request = ++latestRequest.current;
         const current = () => request === latestRequest.current;
         const submit = (value: string) => {
@@ -83,25 +83,22 @@ export default function SourceArea(props: SourceAreaProps) {
                 if (current()) setSourceBusy(null);
             });
         };
-        text = text.trim();
+        const text = value?.trim() ?? '';
+        setSelectionMissing(value === null);
         // Busy until the text is ready for the cards, or it is clear that none is coming.
         setSourceBusy(text === '[IMAGE_TRANSLATE]' ? 'image' : 'text');
-        if (hideWindow) {
-            appWindow.hide();
+        if (hideWindow && text !== '[INPUT_TRANSLATE]') {
+            void appWindow.hide();
         } else {
-            showWindow();
-            focusWindow();
+            void showWindow().then(focusWindow);
             setWindowShowing(true);
         }
         // 清空检测语言
         setDetectLanguage('');
-        if (text === '[INPUT_TRANSLATE]') {
+        if (value === null || text === '[INPUT_TRANSLATE]') {
             setWindowType('[INPUT_TRANSLATE]');
-            showWindow();
-            focusWindow();
-            setWindowShowing(true);
-            // @ts-expect-error known bug (known-issues.md): the setter ignores the second argument
-            setSourceText('', true);
+            setSourceText('');
+            syncSourceText();
             setSourceBusy(null);
         } else if (text === '[IMAGE_TRANSLATE]') {
             setWindowType('[IMAGE_TRANSLATE]');
@@ -214,6 +211,10 @@ export default function SourceArea(props: SourceAreaProps) {
         }
     };
 
+    useEffect(() => {
+        if (windowType === '[INPUT_TRANSLATE]') textAreaRef.current.focus();
+    }, [windowType, selectionMissing]);
+
     const keyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
         if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
@@ -274,24 +275,10 @@ export default function SourceArea(props: SourceAreaProps) {
         hideWindow !== null;
     useEffect(() => {
         if (!ready) return;
-        let active = true;
-        let receivedEvent = false;
-        const unlisten = listen<string>('new_text', (event) => {
-            if (!active) return;
-            receivedEvent = true;
-            focusWindow();
-            void onText.current(event.payload);
-        });
-        // Subscribe before reading so an event during startup can supersede the pending read.
-        void unlisten.then(async () => {
-            if (!active || receivedEvent) return;
-            const text = await invoke<string>('get_text');
-            if (active && !receivedEvent) void onText.current(text);
-        });
+        const stop = listenForText('new_text', 'get_text', (text) => void onText.current(text));
         return () => {
-            active = false;
             latestRequest.current++;
-            void unlisten.then((stop) => stop());
+            stop();
         };
     }, [ready]);
 
@@ -452,6 +439,7 @@ export default function SourceArea(props: SourceAreaProps) {
                     <textarea
                         autoFocus
                         ref={textAreaRef}
+                        placeholder={selectionMissing ? t('common.selection_unavailable') : undefined}
                         className={`text-[${appFontSize}px] bg-content1 h-full resize-none outline-none`}
                         value={sourceText}
                         onKeyDown={keyDown}

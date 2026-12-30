@@ -55,8 +55,8 @@ use writing::{fit_writing_window, get_writing_text, writing_replace, WritingText
 // Global AppHandle
 pub static APP: OnceCell<tauri::AppHandle> = OnceCell::new();
 
-// Text to be translated
-pub struct StringWrapper(pub Mutex<String>);
+// None is an unreadable selection. An empty text sent over HTTP is still Some("").
+pub struct StringWrapper(pub Mutex<Option<String>>);
 
 fn main() {
     let mut context = tauri::generate_context!();
@@ -106,21 +106,19 @@ fn main() {
                 info!("First Run, opening config window");
                 config_window();
             }
-            app.manage(StringWrapper(Mutex::new("".to_string())));
-            app.manage(WritingText(Mutex::new("".to_string())));
+            app.manage(StringWrapper(Mutex::new(None)));
+            app.manage(WritingText(Mutex::new(None)));
             // Update Tray Menu
             update_tray(app.app_handle(), "".to_string(), "".to_string());
             // Start http server
             start_server();
             // Register Global Shortcut
-            match register_shortcut("all") {
-                Ok(()) => {}
-                Err(e) => Notification::new(app.config().tauri.bundle.identifier.clone())
+            if let Err(e) = register_shortcut("all") {
+                let _ = Notification::new(app.config().tauri.bundle.identifier.clone())
                     .title("Failed to register global shortcut")
                     .body(&e)
                     .icon("pot")
-                    .show()
-                    .unwrap(),
+                    .show();
             }
             match get("proxy_enable") {
                 Some(v) => {

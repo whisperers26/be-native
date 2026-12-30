@@ -1,19 +1,19 @@
 import { Button, Input } from '@nextui-org/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { appWindow } from '@tauri-apps/api/window';
-import { listen } from '@tauri-apps/api/event';
+import { useCloseOnBlur } from '../../hooks/useCloseOnBlur';
 import { invoke } from '@tauri-apps/api/tauri';
 import { AiFillCloseCircle } from 'react-icons/ai';
 import { BsPinFill } from 'react-icons/bs';
 import { LuCornerDownLeft, LuPalette, LuPenLine } from 'react-icons/lu';
 import { useTranslation } from 'react-i18next';
-import { error as logError } from 'tauri-plugin-log-api';
+import { error as logError, warn } from 'tauri-plugin-log-api';
 
 import Grow, { GROW_MS } from './Grow';
 import ResultCard from './ResultCard';
 import { customResults, defaultResults, enabledServices, toneResults } from './results';
 import { DEFAULT_TONES } from '../../utils/writing_tones';
-import { focusWindow, isTestMode, showWindow } from '../../utils/window';
+import { focusWindow, isTestMode, listenForText, showWindow } from '../../utils/window';
 import { osType } from '../../utils/env';
 import { store } from '../../utils/store';
 import { useConfig } from '../../hooks';
@@ -66,6 +66,7 @@ export default function Writing() {
 
     // The text to improve. Each new one starts the window over: `version` makes its boxes new ones.
     const [text, setText] = useState('');
+    const [selectionMissing, setSelectionMissing] = useState(false);
     const [version, setVersion] = useState(0);
     // The boxes after the default ones, in the order they were asked for, so that a box stays where it is.
     const [moreSpecs, setMoreSpecs] = useState<ResultSpec[]>([]);
@@ -77,8 +78,9 @@ export default function Writing() {
     const [pinned, setPinned] = useState(false);
 
     useEffect(() => {
-        const start = (value: string) => {
-            setText(value.trim());
+        const start = (value: string | null) => {
+            setSelectionMissing(value === null);
+            setText(value?.trim() ?? '');
             setVersion((count) => count + 1);
             setMoreSpecs([]);
             setTonesAsked(false);
@@ -86,40 +88,12 @@ export default function Writing() {
             setCustomRequest('');
             setBusy({});
         };
-        void invoke<string>('get_writing_text').then(start);
-        const unlisten = listen<string>('new_writing_text', (event) => start(event.payload));
-        return () => {
-            void unlisten.then((f) => f());
-        };
+        return listenForText('new_writing_text', 'get_writing_text', start);
     }, []);
 
     // When the window last asked for its height, which can move it.
     const lastFit = useRef(0);
-    // The window closes when it loses the focus, unless that is switched off or the window is pinned.
-    useEffect(() => {
-        if (closeOnBlur !== true || pinned) return;
-        let timeout: ReturnType<typeof setTimeout> | null = null;
-        const cancel = () => {
-            if (timeout) clearTimeout(timeout);
-            timeout = null;
-        };
-        // Dragging the window loses the focus and gets it back at once (Windows), so the close waits a moment.
-        const listeners = [
-            listen('tauri://blur', () => {
-                cancel();
-                timeout = setTimeout(() => void appWindow.close(), 100);
-            }),
-            listen('tauri://focus', cancel),
-            // A move by the user, who is dragging the window; not one the window's own fit made.
-            listen('tauri://move', () => {
-                if (performance.now() - lastFit.current > 300) cancel();
-            }),
-        ];
-        return () => {
-            cancel();
-            for (const listener of listeners) void listener.then((f) => f());
-        };
-    }, [closeOnBlur, pinned]);
+    useCloseOnBlur(closeOnBlur === true && !pinned, 'new_writing_text', lastFit);
 
     const onBusy = useCallback((id: string, value: boolean) => {
         setBusy((all) => (Boolean(all[id]) === value ? all : { ...all, [id]: value }));
@@ -166,17 +140,25 @@ export default function Writing() {
     const laidOut = services !== null;
     useEffect(() => {
         const content = contentRef.current;
-        if (!laidOut || content === null) return;
+        if (!laidOut || version === 0 || content === null) return;
+        let active = true;
         let asking = false;
         let again = false;
         let asked = -1;
         let shown = false;
+        const reveal = () => {
+            if (!active || shown) return;
+            shown = true;
+            void showWindow().then(focusWindow);
+        };
         const fit = async () => {
             if (asking) {
                 again = true;
                 return;
             }
-            if (content.offsetHeight === 0) return;
+            // Some hidden webviews only report their layout once shown. Keep the initial size
+            // until the observer can measure the content.
+            if (content.offsetHeight === 0) return reveal();
             const wanted = BAR_HEIGHT + content.offsetHeight + BOTTOM_PADDING;
             const tallest = Math.round((window.screen?.availHeight || 1000) * TALLEST);
             const height = Math.min(wanted, tallest);
@@ -187,16 +169,14 @@ export default function Writing() {
                 lastFit.current = performance.now();
                 try {
                     await invoke('fit_writing_window', { height });
+                } catch (error) {
+                    void warn(`Writing: could not fit the window: ${error}`);
                 } finally {
                     asking = false;
                 }
             }
-            if (!shown) {
-                // Not before it has its height: a window seen at the size Rust opened it with would jump.
-                shown = true;
-                void showWindow().then(focusWindow);
-            }
-            if (again) {
+            reveal();
+            if (active && again) {
                 again = false;
                 void fit();
             }
@@ -204,8 +184,11 @@ export default function Writing() {
         const observer = new ResizeObserver(() => void fit());
         observer.observe(content);
         void fit();
-        return () => observer.disconnect();
-    }, [laidOut]);
+        return () => {
+            active = false;
+            observer.disconnect();
+        };
+    }, [laidOut, version]);
     // A window as tall as it may be scrolls to the boxes that were just added, once they have their height.
     const boxCount = moreSpecs.length;
     useEffect(() => {
@@ -282,6 +265,24 @@ export default function Writing() {
                     className={`h-[calc(100vh-35px)] px-[8px] ${capped ? 'overflow-y-auto' : 'overflow-hidden'}`}
                 >
                     <div ref={contentRef}>
+                        {selectionMissing && (
+                            <textarea
+                                key={version}
+                                autoFocus
+                                rows={3}
+                                className='w-full rounded-[10px] bg-content1 p-3 text-sm outline-none focus:ring-1 focus:ring-primary'
+                                placeholder={t('common.selection_unavailable')}
+                                aria-label={t('common.selection_unavailable')}
+                                onKeyDown={(event) => {
+                                    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+                                    event.preventDefault();
+                                    const value = event.currentTarget.value.trim();
+                                    if (!value) return;
+                                    setSelectionMissing(false);
+                                    setText(value);
+                                }}
+                            />
+                        )}
                         {services.length === 0 && (
                             <p className='pb-[8px] text-[14px] text-default-500'>{t('writing.no_service')}</p>
                         )}

@@ -12,6 +12,8 @@ CI runs `pnpm test` on every PR.
 
 Run `cargo test` from `src-tauri/` for Rust tests. CI skips them. They cover CLI arguments and output, window placement, the selection handoff, clipboard monitoring and, on Windows, capture timing and focus changes. The capture tests simulate key and clipboard state without touching the desktop.
 
+For selection popup regressions, run `pnpm test src/window/Translate/index.test.tsx src/window/Writing/index.test.tsx src/utils/store.test.ts`. Simulate failed reads with a null `get_text` or `get_writing_text` response for a new window, or a null `new_text` or `new_writing_text` event for a reused one. Check that the old results disappear, no service receives stale text, and a new event cancels a pending blur close. Sending an empty string over HTTP exercises a different path.
+
 `cargo test lists_its_models -- --ignored --nocapture` also asks the real Claude Code and Codex for their models, which sends no prompt and uses nothing. `cargo test real_claude_session -- --ignored --nocapture` runs two tests against the real Claude Code with the signed-in account, each a one-line translation that spends its usage. `cargo test agent_cli -- --ignored` runs all four.
 
 ## Layout

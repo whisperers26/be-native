@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use tauri::{Manager, Window};
 
 // Text to be improved
-pub struct WritingText(pub Mutex<String>);
+pub struct WritingText(pub Mutex<Option<String>>);
 
 // The size the Writing window opens at, in logical pixels. It keeps its width and gives itself the
 // height of what it shows, through `fit_writing_window`.
@@ -56,20 +56,28 @@ fn writing_window() -> Window {
     window
 }
 
-fn open(text: String) {
+fn open(text: Option<String>) {
     let app_handle = APP.get().unwrap();
     let state: tauri::State<WritingText> = app_handle.state();
-    state.0.lock().unwrap().replace_range(.., &text);
+    *state.0.lock().unwrap() = text.clone();
     let window = writing_window();
-    let _ = window.emit("new_writing_text", text);
+    if let Err(error) = window.emit("new_writing_text", text) {
+        warn!("Writing: could not deliver text: {error}");
+    }
 }
 
 // Improve the text selected in the app that has the focus
 pub fn selection_writing() {
-    crate::selected_text::read(improve_selection);
+    crate::selected_text::read("writing", improve_selection);
 }
 
 fn improve_selection(source: Option<isize>, text: String) {
+    if text.trim().is_empty() && cfg!(target_os = "windows") {
+        // A manual rewrite must never paste into the source of the previous request.
+        SOURCE.not_selected();
+        open(None);
+        return;
+    }
     if text.trim().is_empty() {
         info!("Writing improvement: nothing is selected");
         notify(
@@ -78,9 +86,8 @@ fn improve_selection(source: Option<isize>, text: String) {
         );
         return;
     }
-    // Only now: a press with nothing selected leaves an open window's source as it is
     SOURCE.selected_in(source);
-    open(text);
+    open(Some(text));
 }
 
 // Improve a text that did not come from a selection (the HTTP API). There is nothing to paste a
@@ -90,12 +97,12 @@ pub fn text_writing(text: String) {
         return;
     }
     SOURCE.not_selected();
-    open(text);
+    open(Some(text));
 }
 
 #[tauri::command]
-pub fn get_writing_text(state: tauri::State<WritingText>) -> String {
-    state.0.lock().unwrap().to_string()
+pub fn get_writing_text(state: tauri::State<WritingText>) -> Option<String> {
+    state.0.lock().unwrap().clone()
 }
 
 // Give the Writing window the height it asks for, in logical pixels. Its top left corner stays

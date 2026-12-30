@@ -2,7 +2,7 @@ use std::fs;
 
 use crate::config::get;
 use crate::config::set;
-use crate::placement::{beside, between, inset, inside, Rect};
+use crate::placement::{beside, between, inset, inside, restored_position, Rect};
 use crate::replace::{put_in_place, Source};
 use crate::StringWrapper;
 use crate::APP;
@@ -55,16 +55,16 @@ fn get_daemon_window() -> Window {
 
 // Find the monitor that contains a physical position
 fn monitor_at(x: i32, y: i32) -> Option<Monitor> {
-    let monitors = get_daemon_window().available_monitors().unwrap();
+    let monitors = get_daemon_window().available_monitors().ok()?;
 
     for m in monitors {
         let size = m.size();
         let position = m.position();
 
         if x >= position.x
-            && x <= (position.x + size.width as i32)
+            && x < (position.x + size.width as i32)
             && y >= position.y
-            && y <= (position.y + size.height as i32)
+            && y < (position.y + size.height as i32)
         {
             return Some(m);
         }
@@ -73,16 +73,16 @@ fn monitor_at(x: i32, y: i32) -> Option<Monitor> {
 }
 
 // Get monitor where the mouse is currently located
-fn get_current_monitor(x: i32, y: i32) -> Monitor {
+fn get_current_monitor(x: i32, y: i32) -> Option<Monitor> {
     info!("Mouse position: {}, {}", x, y);
     match monitor_at(x, y) {
         Some(m) => {
             info!("Current Monitor: {:?}", m);
-            m
+            Some(m)
         }
         None => {
             warn!("Current Monitor not found, using primary monitor");
-            get_daemon_window().primary_monitor().unwrap().unwrap()
+            get_daemon_window().primary_monitor().ok().flatten()
         }
     }
 }
@@ -142,14 +142,26 @@ pub fn show_window(window: Window) {
     if TEST_MODE.load(Ordering::Relaxed) {
         show_inactive(&window);
     } else {
-        window.show().unwrap_or_default();
+        // Focusing a minimized window is a no-op in tao, and show() alone does not restore it.
+        if matches!(window.label(), "translate" | "writing")
+            && window.is_minimized().unwrap_or(false)
+        {
+            if let Err(error) = window.unminimize() {
+                warn!("Could not restore {}: {error}", window.label());
+            }
+        }
+        if let Err(error) = window.show() {
+            warn!("Could not show {}: {error}", window.label());
+        }
     }
 }
 
 #[tauri::command]
 pub fn focus_window(window: Window) {
     if !TEST_MODE.load(Ordering::Relaxed) {
-        window.set_focus().unwrap_or_default();
+        if let Err(error) = window.set_focus() {
+            warn!("Could not focus {}: {error}", window.label());
+        }
     }
 }
 
@@ -220,23 +232,25 @@ pub(crate) fn placement_point() -> Position {
 
 // Creating a window on the mouse monitor
 pub(crate) fn build_window(label: &str, title: &str) -> (Window, bool) {
-    let mouse_position = placement_point();
-    let current_monitor = get_current_monitor(mouse_position.x, mouse_position.y);
-    let position = current_monitor.position();
-
     let test_mode = TEST_MODE.load(Ordering::Relaxed);
 
     let app_handle = APP.get().unwrap();
     match app_handle.get_window(label) {
         Some(v) => {
             info!("Window existence: {}", label);
-            if !test_mode {
+            // These two windows cancel a pending blur and check visibility on the new text
+            // event. Let them restore and show themselves before taking focus.
+            if !test_mode && !matches!(label, "translate" | "writing") {
                 v.set_focus().unwrap();
             }
             (v, true)
         }
         None => {
             info!("Window not existence, Creating new window: {}", label);
+            let point = placement_point();
+            let position = get_current_monitor(point.x, point.y)
+                .map(|monitor| *monitor.position())
+                .unwrap_or_else(|| tauri::PhysicalPosition::new(point.x, point.y));
             let mut builder = tauri::WindowBuilder::new(
                 app_handle,
                 label,
@@ -260,9 +274,9 @@ pub(crate) fn build_window(label: &str, title: &str) -> (Window, bool) {
             let window = builder.build().unwrap();
             // The builder reads a position as logical pixels, which on a scaled monitor lands the
             // window on the wrong screen, so the monitor's physical origin is set afterwards
-            window
-                .set_position(tauri::PhysicalPosition::new(position.x, position.y))
-                .unwrap();
+            if let Err(error) = window.set_position(position) {
+                warn!("Could not position {label}: {error}");
+            }
 
             if label != "screenshot" {
                 #[cfg(not(target_os = "linux"))]
@@ -354,7 +368,11 @@ fn translate_window(region: Option<Rect>, waiting: bool) -> Window {
         TRANSLATE_AUTO_SIZE
     };
 
-    let monitor = window.current_monitor().unwrap().unwrap();
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        warn!("Monitor not found, the Translate window stays where it was created");
+        let _ = window.set_size(tauri::LogicalSize::new(width as f64, height as f64));
+        return window;
+    };
     let dpi = monitor.scale_factor();
 
     let position_type = match get("translate_window_position") {
@@ -417,19 +435,27 @@ fn translate_window(region: Option<Rect>, waiting: bool) -> Window {
                 .unwrap();
         }
         _ => {
-            let position_x = match get("translate_window_position_x") {
-                Some(v) => v.as_i64().unwrap(),
-                None => 0,
-            };
-            let position_y = match get("translate_window_position_y") {
-                Some(v) => v.as_i64().unwrap(),
-                None => 0,
-            };
+            let saved_x = get("translate_window_position_x").and_then(|v| v.as_i64());
+            let saved_y = get("translate_window_position_y").and_then(|v| v.as_i64());
+            let saved = saved_x.zip(saved_y).filter(|_| !test_mode());
+            let restored = saved.and_then(|point| {
+                window.available_monitors().ok()?.iter().find_map(|m| {
+                    restored_position(point, (width, height), usable_area(m), m.scale_factor())
+                })
+            });
+            // The saved display may have been unplugged. Keep even the small waiting
+            // indicator visible before the WebView gets a chance to resize the popup.
+            let (x, y) = restored.unwrap_or_else(|| {
+                inside(
+                    mouse_position.x,
+                    mouse_position.y,
+                    (width as f64 * dpi) as i32,
+                    (height as f64 * dpi) as i32,
+                    translate_area(&monitor),
+                )
+            });
             window
-                .set_position(tauri::PhysicalPosition::new(
-                    (position_x as f64) * dpi,
-                    (position_y as f64) * dpi,
-                ))
+                .set_position(tauri::PhysicalPosition::new(x, y))
                 .unwrap();
         }
     }
@@ -617,45 +643,50 @@ pub fn translate_replace(window: Window, text: String) -> Result<(), String> {
     put_in_place(&window, &TRANSLATE_SOURCE, text)
 }
 
-fn store_selection(state: &StringWrapper, text: &str) -> bool {
+fn store_selection<'a>(state: &StringWrapper, text: &'a str) -> Option<&'a str> {
     // A new WebView reads this after the initial new_text event has already gone by.
-    let mut pending = state.0.lock().unwrap();
-    pending.clear();
-    if text.trim().is_empty() {
-        return false;
-    }
-    pending.push_str(text);
-    true
+    let selection = (!text.trim().is_empty()).then_some(text);
+    *state.0.lock().unwrap() = selection.map(str::to_owned);
+    selection
 }
 
 #[test]
 fn failed_selection_never_leaves_the_previous_request_for_a_new_window() {
-    let state = StringWrapper(std::sync::Mutex::new(String::new()));
+    let state = StringWrapper(std::sync::Mutex::new(None));
     for empty in ["", " \n\t"] {
-        assert!(store_selection(&state, "first selection"));
-        assert!(!store_selection(&state, empty));
-        assert!(state.0.lock().unwrap().is_empty());
-        assert!(store_selection(&state, "next selection"));
-        assert_eq!(*state.0.lock().unwrap(), "next selection");
+        assert!(store_selection(&state, "first selection").is_some());
+        assert_eq!(store_selection(&state, empty), None);
+        assert!(state.0.lock().unwrap().is_none());
+        assert!(store_selection(&state, "next selection").is_some());
+        assert_eq!(state.0.lock().unwrap().as_deref(), Some("next selection"));
     }
 }
 
 pub fn selection_translate() {
-    crate::selected_text::read(translate_selection);
+    crate::selected_text::read("translate", translate_selection);
 }
 
 fn translate_selection(source: Option<isize>, text: String) {
     let state = APP.get().unwrap().state::<StringWrapper>();
-    if !store_selection(&state, &text) {
+    let selection = store_selection(&state, &text);
+    if selection.is_some() {
+        TRANSLATE_SOURCE.selected_in(source);
+    } else if !cfg!(target_os = "windows")
+        || get("translate_hide_window").is_some_and(|v| v == true)
+    {
         crate::replace::notify(
             "Could not read the selection",
             "Select text in the active window, then press and release the shortcut.",
         );
         return;
+    } else {
+        // Text entered into the fallback input has no selection to replace.
+        TRANSLATE_SOURCE.not_selected();
     }
-    TRANSLATE_SOURCE.selected_in(source);
-    let window = translate_window(None, true);
-    window.emit("new_text", text).unwrap();
+    let window = translate_window(None, selection.is_some());
+    if let Err(error) = window.emit("new_text", selection) {
+        warn!("Translate: could not deliver selection: {error}");
+    }
 }
 
 pub fn input_translate() {
@@ -663,11 +694,7 @@ pub fn input_translate() {
     let app_handle = APP.get().unwrap();
     // Clear State
     let state: tauri::State<StringWrapper> = app_handle.state();
-    state
-        .0
-        .lock()
-        .unwrap()
-        .replace_range(.., "[INPUT_TRANSLATE]");
+    *state.0.lock().unwrap() = Some("[INPUT_TRANSLATE]".into());
     let window = translate_window(None, false);
     let position_type = match get("translate_window_position") {
         Some(v) => v.as_str().unwrap().to_string(),
@@ -685,7 +712,7 @@ pub fn text_translate(text: String) {
     let app_handle = APP.get().unwrap();
     // Clear State
     let state: tauri::State<StringWrapper> = app_handle.state();
-    state.0.lock().unwrap().replace_range(.., &text);
+    *state.0.lock().unwrap() = Some(text.clone());
     let window = translate_window(None, !text.trim().is_empty());
     window.emit("new_text", text).unwrap();
 }
@@ -694,11 +721,7 @@ pub fn image_translate() {
     TRANSLATE_SOURCE.not_selected();
     let app_handle = APP.get().unwrap();
     let state: tauri::State<StringWrapper> = app_handle.state();
-    state
-        .0
-        .lock()
-        .unwrap()
-        .replace_range(.., "[IMAGE_TRANSLATE]");
+    *state.0.lock().unwrap() = Some("[IMAGE_TRANSLATE]".into());
     // In test mode the window stays on the secondary monitor, wherever the region was
     let region = crate::screenshot::take_region().filter(|_| !TEST_MODE.load(Ordering::Relaxed));
     let window = translate_window(region, true);
