@@ -16,7 +16,15 @@ vi.hoisted(() => {
 
 import Translate from './index';
 
-vi.mock('@tauri-apps/api/fs', { spy: true });
+vi.mock('@tauri-apps/api/fs', async (importOriginal) => {
+    const api = await importOriginal<typeof import('@tauri-apps/api/fs')>();
+    return {
+        ...api,
+        exists: vi.fn(api.exists),
+        readDir: vi.fn(api.readDir),
+        readTextFile: vi.fn(api.readTextFile),
+    };
+});
 vi.mock('@tauri-apps/api/window', async (importOriginal) => {
     const api = await importOriginal<typeof import('@tauri-apps/api/window')>();
     return { ...api, currentMonitor: vi.fn(api.currentMonitor) };
