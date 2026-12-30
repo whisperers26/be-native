@@ -55,16 +55,16 @@ fn get_daemon_window() -> Window {
 
 // Find the monitor that contains a physical position
 fn monitor_at(x: i32, y: i32) -> Option<Monitor> {
-    let monitors = get_daemon_window().available_monitors().unwrap();
+    let monitors = get_daemon_window().available_monitors().ok()?;
 
     for m in monitors {
         let size = m.size();
         let position = m.position();
 
         if x >= position.x
-            && x <= (position.x + size.width as i32)
+            && x < (position.x + size.width as i32)
             && y >= position.y
-            && y <= (position.y + size.height as i32)
+            && y < (position.y + size.height as i32)
         {
             return Some(m);
         }
@@ -73,16 +73,16 @@ fn monitor_at(x: i32, y: i32) -> Option<Monitor> {
 }
 
 // Get monitor where the mouse is currently located
-fn get_current_monitor(x: i32, y: i32) -> Monitor {
+fn get_current_monitor(x: i32, y: i32) -> Option<Monitor> {
     info!("Mouse position: {}, {}", x, y);
     match monitor_at(x, y) {
         Some(m) => {
             info!("Current Monitor: {:?}", m);
-            m
+            Some(m)
         }
         None => {
             warn!("Current Monitor not found, using primary monitor");
-            get_daemon_window().primary_monitor().unwrap().unwrap()
+            get_daemon_window().primary_monitor().ok().flatten()
         }
     }
 }
@@ -232,10 +232,6 @@ pub(crate) fn placement_point() -> Position {
 
 // Creating a window on the mouse monitor
 pub(crate) fn build_window(label: &str, title: &str) -> (Window, bool) {
-    let mouse_position = placement_point();
-    let current_monitor = get_current_monitor(mouse_position.x, mouse_position.y);
-    let position = current_monitor.position();
-
     let test_mode = TEST_MODE.load(Ordering::Relaxed);
 
     let app_handle = APP.get().unwrap();
@@ -251,6 +247,10 @@ pub(crate) fn build_window(label: &str, title: &str) -> (Window, bool) {
         }
         None => {
             info!("Window not existence, Creating new window: {}", label);
+            let point = placement_point();
+            let position = get_current_monitor(point.x, point.y)
+                .map(|monitor| *monitor.position())
+                .unwrap_or_else(|| tauri::PhysicalPosition::new(point.x, point.y));
             let mut builder = tauri::WindowBuilder::new(
                 app_handle,
                 label,
@@ -274,9 +274,9 @@ pub(crate) fn build_window(label: &str, title: &str) -> (Window, bool) {
             let window = builder.build().unwrap();
             // The builder reads a position as logical pixels, which on a scaled monitor lands the
             // window on the wrong screen, so the monitor's physical origin is set afterwards
-            window
-                .set_position(tauri::PhysicalPosition::new(position.x, position.y))
-                .unwrap();
+            if let Err(error) = window.set_position(position) {
+                warn!("Could not position {label}: {error}");
+            }
 
             if label != "screenshot" {
                 #[cfg(not(target_os = "linux"))]
@@ -368,7 +368,11 @@ fn translate_window(region: Option<Rect>, waiting: bool) -> Window {
         TRANSLATE_AUTO_SIZE
     };
 
-    let monitor = window.current_monitor().unwrap().unwrap();
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        warn!("Monitor not found, the Translate window stays where it was created");
+        let _ = window.set_size(tauri::LogicalSize::new(width as f64, height as f64));
+        return window;
+    };
     let dpi = monitor.scale_factor();
 
     let position_type = match get("translate_window_position") {
