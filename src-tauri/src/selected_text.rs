@@ -265,6 +265,20 @@ mod windows_impl {
         }
     }
 
+    fn previous_contents<T>(
+        mut read: impl FnMut() -> Result<T, arboard::Error>,
+        mut retry: impl FnMut() -> bool,
+    ) -> Result<Option<T>, arboard::Error> {
+        loop {
+            match read() {
+                Ok(item) => return Ok(Some(item)),
+                Err(arboard::Error::ContentNotAvailable) => return Ok(None),
+                Err(arboard::Error::ClipboardOccupied) if retry() => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     // Almost every app: press Ctrl+C and read the clipboard, then give it back what it held
     fn by_clipboard(window: isize, current: impl Fn() -> bool) -> Result<String, Box<dyn Error>> {
         let _guard = crate::clipboard::CLIPBOARD_USE.lock().unwrap();
@@ -274,18 +288,21 @@ mod windows_impl {
         let mut locked = manager.clipboard.lock().unwrap();
         let clipboard = locked.as_mut().map_err(|e| e.to_string())?;
         let source_pid = process_id(HWND(window as _));
-        let old_text = match clipboard.get_text() {
-            Ok(text) => Some(text),
-            Err(arboard::Error::ContentNotAvailable) => None,
-            Err(e) => return Err(e.into()),
+        // A clipboard manager can briefly hold the clipboard before Ctrl+C too. Only a missing
+        // format is safe to treat as absent. Don't discard the user's contents on a read error.
+        let start = Instant::now();
+        let retry = || {
+            if start.elapsed() >= Duration::from_millis(300) || !current() {
+                return false;
+            }
+            std::thread::sleep(POLL);
+            true
         };
-        let old_image = match old_text {
-            Some(_) => None,
-            None => match clipboard.get_image() {
-                Ok(image) => Some(image),
-                Err(arboard::Error::ContentNotAvailable) => None,
-                Err(e) => return Err(e.into()),
-            },
+        let old_text = previous_contents(|| clipboard.get_text(), retry)?;
+        let old_image = if old_text.is_none() {
+            previous_contents(|| clipboard.get_image(), retry)?
+        } else {
+            None
         };
         // Reading the previous contents can itself advance the sequence (delayed rendering).
         let before = sequence();
@@ -339,6 +356,24 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::cell::Cell;
+
+        #[test]
+        fn a_busy_clipboard_before_copy_does_not_lose_the_shortcut_or_the_old_contents() {
+            let mut reads = [Err(arboard::Error::ClipboardOccupied), Ok("saved")].into_iter();
+            let saved = previous_contents(|| reads.next().unwrap(), || true);
+            assert_eq!(saved.unwrap(), Some("saved"));
+        }
+
+        #[test]
+        fn an_unreadable_backup_is_not_an_empty_clipboard() {
+            for error in [
+                arboard::Error::ClipboardOccupied,
+                arboard::Error::ConversionFailure,
+            ] {
+                let mut reads = [Err::<String, _>(error)].into_iter();
+                assert!(previous_contents(|| reads.next().unwrap(), || false).is_err());
+            }
+        }
 
         #[test]
         fn a_stalled_provider_cannot_prevent_copy_or_deliver_a_late_selection() {
