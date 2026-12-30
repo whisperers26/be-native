@@ -1,4 +1,5 @@
 import { NextUIProvider } from '@nextui-org/react';
+import { appWindow } from '@tauri-apps/api/window';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeTauri } from '../../test/fake-tauri';
@@ -31,6 +32,37 @@ function open(text = 'me and him goes') {
 }
 
 describe('Writing window', () => {
+    it('cancels the previous blur on a new selection even before focus returns', async () => {
+        const close = vi.spyOn(appWindow, 'close');
+        vi.spyOn(appWindow, 'isFocused').mockResolvedValue(false);
+        httpMock.queue(answer('First'), answer('Next'));
+        open();
+        await screen.findByText('First');
+        vi.useFakeTimers();
+        await act(async () => {
+            fakeTauri.emit('tauri://blur', null);
+            fakeTauri.emit('new_writing_text', 'next');
+            await vi.advanceTimersByTimeAsync(150);
+        });
+        expect(close).not.toHaveBeenCalled();
+
+        fakeTauri.emit('tauri://blur', null);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(close).toHaveBeenCalledOnce();
+    });
+
+    it('checks real focus before closing on a delayed blur', async () => {
+        const close = vi.spyOn(appWindow, 'close');
+        vi.spyOn(appWindow, 'isFocused').mockResolvedValue(true);
+        httpMock.queue(answer('Ready'));
+        open();
+        await screen.findByText('Ready');
+        vi.useFakeTimers();
+        fakeTauri.emit('tauri://blur', null);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(close).not.toHaveBeenCalled();
+    });
+
     it('shows and focuses Writing again on a second selection of the same height', async () => {
         vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
         httpMock.queue(answer('First rewrite'), answer('Next rewrite'));
