@@ -38,6 +38,8 @@ mod windows_impl {
     const AUTOMATION_TIMEOUT: Duration = Duration::from_millis(500);
     // How long an app may take to answer Ctrl+C; a busy web page can take more than 100 ms
     const COPY_TIMEOUT: Duration = Duration::from_millis(800);
+    // Includes waiting for a previous copy, saving the clipboard and any delayed rendering.
+    const CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(2200);
     const POLL: Duration = Duration::from_millis(10);
 
     fn foreground() -> isize {
@@ -64,14 +66,18 @@ mod windows_impl {
         let request = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
         let window = source.unwrap_or_else(foreground);
         std::thread::spawn(move || {
-            let current = || {
+            let current = move || {
                 window != 0 && foreground() == window && LATEST.load(Ordering::SeqCst) == request
             };
             if let Some(text) = capture(
                 current,
                 wait_for_keys_released,
                 || within(AUTOMATION_TIMEOUT, by_automation),
-                || by_clipboard(window, current),
+                || {
+                    copy_within(CLIPBOARD_TIMEOUT, current, move |active| {
+                        by_clipboard(window, active)
+                    })
+                },
             ) {
                 then(source, text);
             }
@@ -279,13 +285,38 @@ mod windows_impl {
         }
     }
 
+    fn copy_within(
+        timeout: Duration,
+        current: impl Fn() -> bool + Send + 'static,
+        copy: impl FnOnce(&dyn Fn() -> bool) -> Result<String, Box<dyn Error>> + Send + 'static,
+    ) -> Result<String, Box<dyn Error>> {
+        // Windows can block inside a clipboard read. If it returns after our deadline, never
+        // send a late Ctrl+C. An already-issued copy still gets to restore the clipboard.
+        let deadline = Instant::now() + timeout;
+        within(timeout, move || {
+            copy(&|| Instant::now() < deadline && current())
+        })
+    }
+
     // Almost every app: press Ctrl+C and read the clipboard, then give it back what it held
     fn by_clipboard(window: isize, current: impl Fn() -> bool) -> Result<String, Box<dyn Error>> {
-        let _guard = crate::clipboard::CLIPBOARD_USE.lock().unwrap();
+        let _guard = loop {
+            if !current() {
+                return Err("copy cancelled before acquiring clipboard".into());
+            }
+            match crate::clipboard::CLIPBOARD_USE.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(POLL),
+                Err(_) => return Err("clipboard lock poisoned".into()),
+            }
+        };
         // Use Tauri's own clipboard mutex so a previous translation's auto-copy cannot land
         // between the sequence snapshot and our read.
         let manager = crate::APP.get().unwrap().clipboard_manager();
-        let mut locked = manager.clipboard.lock().unwrap();
+        let mut locked = manager
+            .clipboard
+            .lock()
+            .map_err(|_| "clipboard unavailable")?;
         let clipboard = locked.as_mut().map_err(|e| e.to_string())?;
         let source_pid = process_id(HWND(window as _));
         // A clipboard manager can briefly hold the clipboard before Ctrl+C too. Only a missing
@@ -356,6 +387,22 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::cell::Cell;
+
+        #[test]
+        fn a_blocked_clipboard_read_cannot_send_ctrl_c_after_timeout() {
+            let (send, receive) = std::sync::mpsc::channel();
+            let result = copy_within(
+                Duration::from_millis(10),
+                || true,
+                move |current| {
+                    std::thread::sleep(Duration::from_millis(75));
+                    send.send(current()).unwrap();
+                    Ok("too late".into())
+                },
+            );
+            assert!(result.is_err());
+            assert!(!receive.recv_timeout(Duration::from_secs(1)).unwrap());
+        }
 
         #[test]
         fn a_busy_clipboard_before_copy_does_not_lose_the_shortcut_or_the_old_contents() {
