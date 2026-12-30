@@ -34,57 +34,14 @@ import { osType } from '../../utils/env';
 import { useConfig } from '../../hooks';
 import { store } from '../../utils/store';
 import { isTestMode } from '../../utils/window';
-import { info } from 'tauri-plugin-log-api';
+import { useCloseOnBlur } from '../../hooks/useCloseOnBlur';
 import type { LogicalPosition, PhysicalPosition } from '@tauri-apps/api/window';
 import type { DropResult } from 'react-beautiful-dnd';
 import type { PluginList, RecognizeService, ServiceConfigMap, TranslateService } from '../../types/service';
 import type { Size } from './auto_size';
 
-let blurTimeout: ReturnType<typeof setTimeout> | null = null;
 let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
 let moveTimeout: ReturnType<typeof setTimeout> | null = null;
-
-const listenBlur = () => {
-    return listen('tauri://blur', () => {
-        if (appWindow.label === 'translate') {
-            if (blurTimeout) {
-                clearTimeout(blurTimeout);
-            }
-            info('Blur');
-            // 100ms后关闭窗口，因为在 windows 下拖动窗口时会先切换成 blur 再立即切换成 focus
-            // 如果直接关闭将导致窗口无法拖动
-            blurTimeout = setTimeout(async () => {
-                info('Confirm Blur');
-                await appWindow.close();
-            }, 100);
-        }
-    });
-};
-
-let unlisten = listenBlur();
-// 取消 blur 监听
-const unlistenBlur = () => {
-    unlisten.then((f) => {
-        f();
-    });
-};
-
-// 监听 focus 事件取消 blurTimeout 时间之内的关闭窗口
-void listen('tauri://focus', () => {
-    info('Focus');
-    if (blurTimeout) {
-        info('Cancel Close');
-        clearTimeout(blurTimeout);
-    }
-});
-// 监听 move 事件取消 blurTimeout 时间之内的关闭窗口
-void listen('tauri://move', () => {
-    info('Move');
-    if (blurTimeout) {
-        info('Cancel Close');
-        clearTimeout(blurTimeout);
-    }
-});
 
 const TEST_MODE_SERVICE_LIST = ['google'];
 // What lies between the edge of the waiting window and the indicator's disc.
@@ -144,17 +101,11 @@ export default function Translate() {
         const items = reorder(translateServiceInstanceList!, result.source.index, result.destination.index);
         setTranslateServiceInstanceList(items);
     };
-    // 是否自动关闭窗口
-    useEffect(() => {
-        if (closeOnBlur !== null && !closeOnBlur) {
-            unlistenBlur();
-        }
-    }, [closeOnBlur]);
+    useCloseOnBlur(closeOnBlur === true && !pined, 'new_text');
     // 是否默认置顶
     useEffect(() => {
         if (alwaysOnTop !== null && alwaysOnTop) {
             appWindow.setAlwaysOnTop(true);
-            unlistenBlur();
             setPined(true);
         }
     }, [alwaysOnTop]);
@@ -466,9 +417,8 @@ export default function Translate() {
 
     useEffect(() => {
         loadPluginList();
-        if (!unlisten) {
-            unlisten = listen('reload_plugin_list', loadPluginList);
-        }
+        const stop = listen('reload_plugin_list', loadPluginList);
+        return () => void stop.then((unlisten) => unlisten());
     }, []);
 
     const loadServiceInstanceConfigMap = async () => {
@@ -566,15 +516,7 @@ export default function Translate() {
                                 disableAnimation
                                 className='my-auto bg-transparent'
                                 onPress={() => {
-                                    if (pined) {
-                                        if (closeOnBlur) {
-                                            unlisten = listenBlur();
-                                        }
-                                        appWindow.setAlwaysOnTop(false);
-                                    } else {
-                                        unlistenBlur();
-                                        appWindow.setAlwaysOnTop(true);
-                                    }
+                                    void appWindow.setAlwaysOnTop(!pined);
                                     setPined(!pined);
                                 }}
                             >

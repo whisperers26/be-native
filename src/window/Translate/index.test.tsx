@@ -1,4 +1,5 @@
 import { NextUIProvider } from '@nextui-org/react';
+import { appWindow } from '@tauri-apps/api/window';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,6 +16,31 @@ vi.hoisted(() => {
 import Translate from './index';
 
 describe('Translate window', () => {
+    it('closes only on a blur that has not been superseded by new text', async () => {
+        const close = vi.spyOn(appWindow, 'close');
+        vi.spyOn(appWindow, 'isFocused').mockResolvedValue(false);
+        fakeTauri.store.set('translate_service_list', []);
+        fakeTauri.command('get_text', () => 'first');
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByDisplayValue('first');
+        vi.useFakeTimers();
+        await act(async () => {
+            fakeTauri.emit('tauri://blur', null);
+            fakeTauri.emit('new_text', 'next');
+            await vi.advanceTimersByTimeAsync(150);
+        });
+        expect(close).not.toHaveBeenCalled();
+        fakeTauri.emit('tauri://blur', null);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(close).toHaveBeenCalledOnce();
+    });
+
     it('shows a reused popup before focusing it and leaves background translation hidden', async () => {
         fakeTauri.store.set('translate_service_list', []);
         fakeTauri.command('get_text', () => 'first');
