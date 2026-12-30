@@ -35,12 +35,26 @@ mod windows_impl {
 
     // How long the user may take to let go of the shortcut
     const RELEASE_TIMEOUT: Duration = Duration::from_millis(1500);
+    const AUTOMATION_TIMEOUT: Duration = Duration::from_millis(500);
     // How long an app may take to answer Ctrl+C; a busy web page can take more than 100 ms
     const COPY_TIMEOUT: Duration = Duration::from_millis(800);
     const POLL: Duration = Duration::from_millis(10);
 
     fn foreground() -> isize {
         unsafe { GetForegroundWindow() }.0 as isize
+    }
+
+    // Per-call COM timeouts don't bound activation, cleanup, or a sequence of provider calls.
+    // Only the receiver can deliver a selection. A late result has nowhere to go.
+    fn within(
+        timeout: Duration,
+        read: impl FnOnce() -> Result<String, Box<dyn Error>> + Send + 'static,
+    ) -> Result<String, Box<dyn Error>> {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::Builder::new().spawn(move || {
+            let _ = send.send(read().map_err(|e| e.to_string()));
+        })?;
+        Ok(receive.recv_timeout(timeout)??)
     }
 
     // Hotkeys run on the window event loop. Keep blocking UI Automation and clipboard work off it.
@@ -53,9 +67,12 @@ mod windows_impl {
             let current = || {
                 window != 0 && foreground() == window && LATEST.load(Ordering::SeqCst) == request
             };
-            if let Some(text) = capture(current, wait_for_keys_released, by_automation, || {
-                by_clipboard(window, current)
-            }) {
+            if let Some(text) = capture(
+                current,
+                wait_for_keys_released,
+                || within(AUTOMATION_TIMEOUT, by_automation),
+                || by_clipboard(window, current),
+            ) {
                 then(source, text);
             }
         });
@@ -128,6 +145,9 @@ mod windows_impl {
 
     // Edge, Chrome with accessibility on, and UWP apps. Nothing is pressed.
     fn by_automation() -> Result<String, Box<dyn Error>> {
+        // At most one provider thread can be stuck. Subsequent requests can still use Ctrl+C.
+        static PROVIDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = PROVIDER.try_lock().map_err(|_| "provider still busy")?;
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
         let result = automation_selection();
         unsafe { CoUninitialize() };
@@ -319,6 +339,22 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::cell::Cell;
+
+        #[test]
+        fn a_stalled_provider_cannot_prevent_copy_or_deliver_a_late_selection() {
+            let result = capture(
+                || true,
+                || true,
+                || {
+                    within(Duration::from_millis(10), || {
+                        std::thread::sleep(Duration::from_millis(100));
+                        Ok("too late".into())
+                    })
+                },
+                || Ok("current copy".into()),
+            );
+            assert_eq!(result.as_deref(), Some("current copy"));
+        }
 
         #[test]
         fn a_focused_child_can_expose_its_selection_on_the_enclosing_document() {
