@@ -87,7 +87,7 @@ mod windows_impl {
             let current = move || {
                 still_focused(window, foreground) && LATEST.load(Ordering::SeqCst) == request
             };
-            if let Some(text) = capture(
+            let captured = capture(
                 current,
                 wait_for_keys_released,
                 || within(AUTOMATION_TIMEOUT, by_automation),
@@ -96,8 +96,12 @@ mod windows_impl {
                         by_clipboard(window, active)
                     })
                 },
-            ) {
-                let outcome = if text.trim().is_empty() {
+            );
+            let latest = LATEST.load(Ordering::SeqCst) == request;
+            if let Some(text) = delivery(window, latest, captured) {
+                let outcome = if window == 0 {
+                    "unreadable (no foreground window)"
+                } else if text.trim().is_empty() {
                     "unreadable"
                 } else {
                     "captured"
@@ -108,10 +112,8 @@ mod windows_impl {
                 );
                 then(source, text);
             } else {
-                let reason = if LATEST.load(Ordering::SeqCst) != request {
+                let reason = if !latest {
                     "superseded"
-                } else if window == 0 {
-                    "no foreground window"
                 } else {
                     "focus changed"
                 };
@@ -121,6 +123,18 @@ mod windows_impl {
                 );
             }
         });
+    }
+
+    // With no foreground at the instant of the shortcut we cannot safely read from any
+    // window. Offer an empty input. An actual switch away from a known source still cancels.
+    fn delivery(window: isize, latest: bool, captured: Option<String>) -> Option<String> {
+        if !latest {
+            None
+        } else if window == 0 {
+            Some(String::new())
+        } else {
+            captured
+        }
     }
 
     // None cancels a request without stealing focus. Some("") reports an unreadable selection.
@@ -426,6 +440,20 @@ mod windows_impl {
     mod tests {
         use super::*;
         use std::cell::Cell;
+
+        #[test]
+        fn a_shortcut_without_an_initial_foreground_gets_only_manual_input() {
+            let result = capture(
+                || still_focused(0, || 23),
+                || true,
+                || panic!("never read another window"),
+                || panic!("never copy from another window"),
+            );
+            assert_eq!(delivery(0, true, result), Some(String::new()));
+            assert_eq!(delivery(0, false, None), None);
+            assert_eq!(delivery(42, true, None), None);
+            assert_eq!(delivery(42, false, Some("superseded".into())), None);
+        }
 
         #[test]
         fn a_gap_in_activation_may_only_resolve_to_the_original_window() {
