@@ -1,6 +1,6 @@
 import { NextUIProvider } from '@nextui-org/react';
 import { exists, readDir, readTextFile } from '@tauri-apps/api/fs';
-import { appWindow } from '@tauri-apps/api/window';
+import { appWindow, currentMonitor } from '@tauri-apps/api/window';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,10 @@ vi.hoisted(() => {
 import Translate from './index';
 
 vi.mock('@tauri-apps/api/fs', { spy: true });
+vi.mock('@tauri-apps/api/window', async (importOriginal) => {
+    const api = await importOriginal<typeof import('@tauri-apps/api/window')>();
+    return { ...api, currentMonitor: vi.fn(api.currentMonitor) };
+});
 
 describe('Translate window', () => {
     it('opens with a usable service when a configured plugin is gone', async () => {
@@ -187,6 +191,25 @@ describe('Translate window', () => {
         expect(screen.queryByText('Bing')).not.toBeInTheDocument();
         expect(fakeTauri.store.get('translate_service_list')).toEqual(['deepl', 'bing']);
         expect(fakeTauri.unhandled).toEqual([]);
+    });
+
+    it('preserves the last position if the display disappears during a move', async () => {
+        fakeTauri.store.set('translate_window_position', 'pre_state');
+        fakeTauri.store.set('translate_window_position_x', 500);
+        fakeTauri.store.set('translate_service_list', []);
+        fakeTauri.command('get_text', () => 'visible');
+        vi.mocked(currentMonitor).mockResolvedValueOnce(null);
+        render(
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
+        );
+        await screen.findByDisplayValue('visible');
+        fakeTauri.emit('tauri://move', null);
+        await vi.waitFor(() => expect(currentMonitor).toHaveBeenCalled());
+        expect(fakeTauri.store.get('translate_window_position_x')).toBe(500);
     });
 
     it('does not save the window size or position in test mode', async () => {

@@ -123,8 +123,8 @@ export default function Translate() {
                         // Physical at first, logical after toLogical. A PhysicalPosition also fits LogicalPosition,
                         // so TypeScript does not narrow the union and the call needs the cast.
                         let position: PhysicalPosition | LogicalPosition = await appWindow.outerPosition();
-                        const monitor = await currentMonitor();
-                        // @ts-expect-error known bug (known-issues.md): currentMonitor() can return null
+                        const monitor = await currentMonitor().catch(() => null);
+                        if (!monitor) return;
                         const factor = monitor.scaleFactor;
                         position = (position as PhysicalPosition).toLogical(factor);
                         // @ts-expect-error parseInt takes a string, and x is a number, which it converts
