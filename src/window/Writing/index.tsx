@@ -13,7 +13,7 @@ import Grow, { GROW_MS } from './Grow';
 import ResultCard from './ResultCard';
 import { customResults, defaultResults, enabledServices, toneResults } from './results';
 import { DEFAULT_TONES } from '../../utils/writing_tones';
-import { focusWindow, isTestMode, showWindow } from '../../utils/window';
+import { focusWindow, isTestMode, listenForText, showWindow } from '../../utils/window';
 import { osType } from '../../utils/env';
 import { store } from '../../utils/store';
 import { useConfig } from '../../hooks';
@@ -86,11 +86,7 @@ export default function Writing() {
             setCustomRequest('');
             setBusy({});
         };
-        void invoke<string>('get_writing_text').then(start);
-        const unlisten = listen<string>('new_writing_text', (event) => start(event.payload));
-        return () => {
-            void unlisten.then((f) => f());
-        };
+        return listenForText('new_writing_text', 'get_writing_text', start);
     }, []);
 
     // When the window last asked for its height, which can move it.

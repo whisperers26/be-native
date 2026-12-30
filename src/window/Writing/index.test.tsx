@@ -1,5 +1,5 @@
 import { NextUIProvider } from '@nextui-org/react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeTauri } from '../../test/fake-tauri';
 import { httpMock } from '../../test/http';
@@ -31,6 +31,23 @@ function open(text = 'me and him goes') {
 }
 
 describe('Writing window', () => {
+    it('keeps the new selection when an older startup read finishes late', async () => {
+        let finish!: (value: string) => void;
+        fakeTauri.command('get_writing_text', () => new Promise<string>((resolve) => (finish = resolve)));
+        httpMock.queue(answer('Current rewrite'), answer('Stale rewrite'));
+        render(
+            <NextUIProvider>
+                <Writing />
+            </NextUIProvider>
+        );
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        fakeTauri.emit('new_writing_text', 'current');
+        await screen.findByText('Current rewrite');
+        await act(async () => finish('old'));
+        expect(messages()).toEqual(['\ncurrent']);
+        expect(screen.getByText('Current rewrite')).toBeInTheDocument();
+    });
+
     it('shows the default improvement of the free service, and the two buttons', async () => {
         httpMock.queue(answer('He and I go.'));
 
