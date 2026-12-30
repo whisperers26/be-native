@@ -113,14 +113,12 @@ fn main() {
             // Start http server
             start_server();
             // Register Global Shortcut
-            match register_shortcut("all") {
-                Ok(()) => {}
-                Err(e) => Notification::new(app.config().tauri.bundle.identifier.clone())
+            if let Err(e) = register_shortcut("all") {
+                let _ = Notification::new(app.config().tauri.bundle.identifier.clone())
                     .title("Failed to register global shortcut")
                     .body(&e)
                     .icon("pot")
-                    .show()
-                    .unwrap(),
+                    .show();
             }
             match get("proxy_enable") {
                 Some(v) => {
