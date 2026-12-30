@@ -292,9 +292,11 @@ describe('Translate window', () => {
         httpMock.queue({ data: { lan: 'en' } }, { data: [[['你好世界', 'hello world']], null, 'en'] });
 
         render(
-            <NextUIProvider>
-                <Translate />
-            </NextUIProvider>
+            <Provider>
+                <NextUIProvider>
+                    <Translate />
+                </NextUIProvider>
+            </Provider>
         );
 
         expect(await screen.findByText('English')).toBeInTheDocument();
