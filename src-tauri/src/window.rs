@@ -142,14 +142,26 @@ pub fn show_window(window: Window) {
     if TEST_MODE.load(Ordering::Relaxed) {
         show_inactive(&window);
     } else {
-        window.show().unwrap_or_default();
+        // Focusing a minimized window is a no-op in tao, and show() alone does not restore it.
+        if matches!(window.label(), "translate" | "writing")
+            && window.is_minimized().unwrap_or(false)
+        {
+            if let Err(error) = window.unminimize() {
+                warn!("Could not restore {}: {error}", window.label());
+            }
+        }
+        if let Err(error) = window.show() {
+            warn!("Could not show {}: {error}", window.label());
+        }
     }
 }
 
 #[tauri::command]
 pub fn focus_window(window: Window) {
     if !TEST_MODE.load(Ordering::Relaxed) {
-        window.set_focus().unwrap_or_default();
+        if let Err(error) = window.set_focus() {
+            warn!("Could not focus {}: {error}", window.label());
+        }
     }
 }
 
@@ -230,7 +242,9 @@ pub(crate) fn build_window(label: &str, title: &str) -> (Window, bool) {
     match app_handle.get_window(label) {
         Some(v) => {
             info!("Window existence: {}", label);
-            if !test_mode {
+            // These two windows cancel a pending blur and check visibility on the new text
+            // event. Let them restore and show themselves before taking focus.
+            if !test_mode && !matches!(label, "translate" | "writing") {
                 v.set_focus().unwrap();
             }
             (v, true)
