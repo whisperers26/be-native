@@ -107,7 +107,7 @@ fn main() {
                 config_window();
             }
             app.manage(StringWrapper(Mutex::new(None)));
-            app.manage(WritingText(Mutex::new("".to_string())));
+            app.manage(WritingText(Mutex::new(None)));
             // Update Tray Menu
             update_tray(app.app_handle(), "".to_string(), "".to_string());
             // Start http server
