@@ -5,7 +5,6 @@ import { writeText } from '@tauri-apps/api/clipboard';
 import { HiOutlineVolumeUp } from 'react-icons/hi';
 import { appWindow } from '@tauri-apps/api/window';
 import toast, { Toaster } from 'react-hot-toast';
-import { listen } from '@tauri-apps/api/event';
 import { MdContentCopy } from 'react-icons/md';
 import { MdSmartButton } from 'react-icons/md';
 import { useTranslation } from 'react-i18next';
@@ -21,7 +20,7 @@ import * as builtinTtsServices from '../../../../services/tts';
 import { mergeLines } from '../../../../utils/merge_lines';
 import { detectLanguage as detect } from '../../../../utils/lang_detect';
 import { store } from '../../../../utils/store';
-import { focusWindow, showWindow } from '../../../../utils/window';
+import { focusWindow, listenForText, showWindow } from '../../../../utils/window';
 import { sourceBusyAtom, windowShowingAtom } from '../../progress';
 import { info } from 'tauri-plugin-log-api';
 import { debug } from 'tauri-plugin-log-api';
@@ -270,23 +269,10 @@ export default function SourceArea(props: SourceAreaProps) {
         hideWindow !== null;
     useEffect(() => {
         if (!ready) return;
-        let active = true;
-        let receivedEvent = false;
-        const unlisten = listen<string>('new_text', (event) => {
-            if (!active) return;
-            receivedEvent = true;
-            void onText.current(event.payload);
-        });
-        // Subscribe before reading so an event during startup can supersede the pending read.
-        void unlisten.then(async () => {
-            if (!active || receivedEvent) return;
-            const text = await invoke<string>('get_text');
-            if (active && !receivedEvent) void onText.current(text);
-        });
+        const stop = listenForText('new_text', 'get_text', (text) => void onText.current(text));
         return () => {
-            active = false;
             latestRequest.current++;
-            void unlisten.then((stop) => stop());
+            stop();
         };
     }, [ready]);
 

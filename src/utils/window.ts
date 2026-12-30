@@ -1,4 +1,25 @@
 import { invoke } from '@tauri-apps/api/tauri';
+import { listen } from '@tauri-apps/api/event';
+
+// Subscribe before reading the initial text. A request during startup supersedes the pending read.
+export function listenForText(event: string, command: string, start: (value: string) => void) {
+    let active = true;
+    let receivedEvent = false;
+    const unlisten = listen<string>(event, ({ payload }) => {
+        if (!active) return;
+        receivedEvent = true;
+        start(payload);
+    });
+    void unlisten.then(async () => {
+        if (!active || receivedEvent) return;
+        const text = await invoke<string>(command);
+        if (active && !receivedEvent) start(text);
+    });
+    return () => {
+        active = false;
+        void unlisten.then((stop) => stop());
+    };
+}
 
 // The backend shows and focuses the window, so that its test mode can keep the window from taking the focus
 // (docs/agents/testing.md).
